@@ -30,7 +30,6 @@ struct Place {
     int kind;
 };
 
-
 bool shared(const Value *pointer) {
     unsigned space = pointer->getType()->getPointerAddressSpace();
     // Memory made by the function itself is private to its thread.
@@ -48,9 +47,26 @@ Value *size_of(Instruction &at, Type *type) {
     return ConstantInt::get(Type::getInt64Ty(at.getContext()), bytes);
 }
 
+// Atomics can also set an order between threads. A lock is made of those.
+int order_of(const Instruction &at) {
+    AtomicOrdering order = AtomicOrdering::NotAtomic;
+    if (auto *load = dyn_cast<LoadInst>(&at)) {
+        order = load->getOrdering();
+    } else if (auto *store = dyn_cast<StoreInst>(&at)) {
+        order = store->getOrdering();
+    } else if (auto *change = dyn_cast<AtomicRMWInst>(&at)) {
+        order = change->getOrdering();
+    } else if (auto *swap = dyn_cast<AtomicCmpXchgInst>(&at)) {
+        order = swap->getSuccessOrdering();
+    }
+    bool acquire = isAcquireOrStronger(order) && !isa<StoreInst>(at);
+    bool release = isReleaseOrStronger(order) && !isa<LoadInst>(at);
+    return (acquire ? simultas::ACQUIRE : 0) | (release ? simultas::RELEASE : 0);
+}
+
 void find_accesses(std::vector<Place> &places, Instruction &at) {
     using namespace simultas;
-    int atomic = at.isAtomic() ? ATOMIC : 0;
+    int atomic = at.isAtomic() ? ATOMIC | order_of(at) : 0;
     if (auto *load = dyn_cast<LoadInst>(&at)) {
         add_place(places, at, load->getPointerOperand(), size_of(at, load->getType()), READ | atomic);
     } else if (auto *store = dyn_cast<StoreInst>(&at)) {
@@ -58,10 +74,10 @@ void find_accesses(std::vector<Place> &places, Instruction &at) {
         add_place(places, at, store->getPointerOperand(), size_of(at, type), WRITE | atomic);
     } else if (auto *change = dyn_cast<AtomicRMWInst>(&at)) {
         Type *type = change->getValOperand()->getType();
-        add_place(places, at, change->getPointerOperand(), size_of(at, type), WRITE | ATOMIC);
+        add_place(places, at, change->getPointerOperand(), size_of(at, type), WRITE | atomic);
     } else if (auto *swap = dyn_cast<AtomicCmpXchgInst>(&at)) {
         Type *type = swap->getNewValOperand()->getType();
-        add_place(places, at, swap->getPointerOperand(), size_of(at, type), WRITE | ATOMIC);
+        add_place(places, at, swap->getPointerOperand(), size_of(at, type), WRITE | atomic);
     } else if (auto *fill = dyn_cast<MemIntrinsic>(&at)) {  // memset, memcpy and memmove
         if (auto *copy = dyn_cast<MemTransferInst>(fill)) {
             add_place(places, at, copy->getRawSource(), copy->getLength(), READ);
@@ -178,6 +194,9 @@ private:
     }
 
     static bool same_statement(const Place &first, const Place &second) {
+        if ((first.kind | second.kind) & simultas::ATOMIC) {
+            return false;
+        }
         const DebugLoc &one = first.before->getDebugLoc(), &two = second.before->getDebugLoc();
         if (first.pointer != second.pointer || first.bytes != second.bytes || !one || !two ||
             first.before->getParent() != second.before->getParent() || one.getLine() != two.getLine()) {

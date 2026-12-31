@@ -28,8 +28,10 @@ fixed. Simultas reports exactly the lines of each race, and nothing for the fixe
 When the compiler merged two lines into one instruction, it can only say in which kernel.
 
 It knows about barriers, atomics, workgroups, global memory, and the local memory that
-one workgroup shares (`LOCAL` in `kernel.h`, `__shared__` in HIP). It doesn't know yet that an atomic can also be used as a lock, so a program that does that would get
-a false alarm.
+one workgroup shares (`LOCAL` in `kernel.h`, `__shared__` in HIP). It also
+knows that an atomic can be a lock, or a sign that some data is ready, if it uses acquire
+and release. For those kernels the order in which the threads run matters, so it can miss
+a race that needs another order.
 
 A kernel runs as one workgroup of 16 threads. To use more, put a line like `// groups: 4`
 in the file or add `--groups 4`. `--threads` sets the threads in each workgroup, and
@@ -85,6 +87,9 @@ The test of `shadow.h` compares it with a slow check that remembers every access
   the processor reads memory before the graphics card is done with it.
 - [instrument-amdgpu-kernels](https://github.com/CRobeck/instrument-amdgpu-kernels) shows
   how to add code around the memory accesses of a program for AMD cards.
+
+- [ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html) finds races in
+  programs for the processor. `clocks.h` uses its way to follow locks.
 
 ## License
 

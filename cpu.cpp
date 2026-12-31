@@ -1,6 +1,7 @@
 // Runs the workgroups of a kernel on the processor, to try Simultas without a graphics
 // card. The threads take turns: each one runs until its next barrier or atomic. The order
-// doesn't matter for finding races, because shadow.h never looks at who came first.
+// only matters for kernels that use locks. For the rest shadow.h never looks at who came first.
+#include "clocks.h"
 #include "runtime.h"
 #include "shadow.h"
 
@@ -42,9 +43,8 @@ constexpr int MARGIN = 65536;
 std::vector<int> room;
 int *data;
 std::set<std::string> outside;
-// Every workgroup has its own LOCAL memory at the same address, so those get their number
-// here, and -1 stands for global memory.
-std::map<std::pair<int, uintptr_t>, simultas::Shadow> memory;
+std::map<simultas::Address, simultas::Shadow> memory;
+simultas::Clocks clocks;
 std::set<std::string> races;
 
 const char *name(int kind) {
@@ -61,8 +61,11 @@ void report(const simultas::Access &first, const simultas::Access &second) {
     }
 }
 
-bool is_local(uintptr_t address) {
-    return address >= uintptr_t(__start_simultas_local) && address < uintptr_t(__stop_simultas_local);
+// Every workgroup has its own LOCAL memory at the same address, so that gets the number of
+// the workgroup, and global memory gets -1.
+simultas::Address find(int group, uintptr_t address) {
+    bool local = address >= uintptr_t(__start_simultas_local) && address < uintptr_t(__stop_simultas_local);
+    return {local ? group : -1, address};
 }
 
 void check_range(const simultas::Access &now, const void *pointer, unsigned long bytes) {
@@ -140,25 +143,33 @@ extern "C" void __simultas_barrier() {
 }
 
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
-    simultas::Access now{current, current / simultas_threads, threads[current].phase, kind, where};
-    simultas::Access earlier;
-    check_range(now, pointer, bytes);
+    int group = current / simultas_threads;
+    uintptr_t start = uintptr_t(pointer);
     if (kind & simultas::ATOMIC) {
         pause(RUNNING);
     }
+    if (kind & simultas::ACQUIRE) {
+        clocks.acquire(current, find(group, start));
+    }
+    const simultas::Clock &clock = clocks.of(current);
+    simultas::Access now{current, group, threads[current].phase, kind & (simultas::WRITE | simultas::ATOMIC),
+                         where, clock[current]};
+    simultas::Access earlier;
+    check_range(now, pointer, bytes);
     for (unsigned long i = 0; i < bytes; i++) {
-        uintptr_t address = uintptr_t(pointer) + i;
-        int owner = is_local(address) ? now.group : -1;
-        if (memory[{owner, address}].add(now, earlier)) {
+        if (memory[find(group, start + i)].add(now, earlier, clock.data())) {
             report(earlier, now);
         }
+    }
+    if (kind & simultas::RELEASE) {
+        clocks.release(current, find(group, start));
     }
 }
 
 // The workgroups run one after another, so they can use the same LOCAL memory. Returns
 // false if some threads wait at a barrier that the others never reach.
 bool run_group(int group) {
-    int last = (group + 1) * simultas_threads;
+    int first = group * simultas_threads, last = first + simultas_threads;
     while (count(group, FINISHED) < simultas_threads) {
         if (!run_phase(group)) {
             printf("workgroup %d: threads wait for each other with atomics, and never go on\n", group);
@@ -170,7 +181,10 @@ bool run_group(int group) {
                    group, waiting, finished);
             return false;
         }
-        for (int i = group * simultas_threads; i < last && waiting; i++) {
+        if (waiting) {
+            clocks.barrier(first, last);
+        }
+        for (int i = first; i < last && waiting; i++) {
             threads[i].state = RUNNING;
         }
     }
@@ -185,6 +199,7 @@ int main(int count, char **words) {
         data[i] = i;
     }
     threads.resize(groups * simultas_threads);
+    clocks = simultas::Clocks(threads.size());
     for (Thread &thread : threads) {
         start(thread);
     }
