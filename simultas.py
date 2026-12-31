@@ -55,14 +55,30 @@ def wanted_groups(path):
     return int(match[1]) if match else 1
 
 
-def run(path, groups=None, settings=()):
+def run_orders(program, groups, orders):
+    """Run it once for every order of the threads, and keep each different line once. Stops
+    at a kernel that never ends."""
+    worst, seen = 0, {}
+    for seed in range(orders):
+        result = subprocess.run([program, str(groups), str(seed)], capture_output=True, text=True)
+        worst = max(worst, result.returncode, key=abs)
+        for line in result.stdout.splitlines():
+            seen.setdefault(line.split(" (thread")[0], line)
+        if result.returncode not in (0, 1):
+            break
+    if worst:
+        seen.pop("no race", None)
+    return worst, "".join(line + "\n" for line in seen.values())
+
+
+def run(path, groups=None, settings=(), orders=10):
     """Returns the exit code (1 if something is wrong) and the output, with a line for
     everything that couldn't be checked."""
     program = BUILD / path.stem
     notes = compile_kernel(path, *settings, RUNNER, "-o", program)
     unknown = [line.removeprefix("simultas: ") + "\n" for line in notes.splitlines() if "not checked" in line]
-    result = subprocess.run([program, str(groups or wanted_groups(path))], capture_output=True, text=True)
-    return result.returncode, "".join(unknown) + result.stdout
+    code, output = run_orders(program, groups or wanted_groups(path), orders)
+    return code, "".join(unknown) + output
 
 
 def lines_in(report, name):
@@ -90,10 +106,12 @@ def main():
     parser.add_argument("--groups", type=int, help="how many workgroups to run, 1 if the file doesn't say")
     parser.add_argument("--threads", type=int, default=16, help="in each workgroup, 16 by default")
     parser.add_argument("--size", type=int, default=256, help="how many numbers data has, 256 by default")
+    parser.add_argument("--orders", type=int, default=10,
+                        help="how many orders of the threads to try, 10 by default")
     options = parser.parse_args()
     build()
     settings = [f"-DSIMULTAS_THREADS={options.threads}", f"-DSIMULTAS_SIZE={options.size}"]
-    code, output = run(options.kernel, options.groups, settings)
+    code, output = run(options.kernel, options.groups, settings, max(options.orders, 1))
     for line in output.splitlines():
         print(explain(line) if line.startswith(("race: ", "outside: ")) else line)
     sys.exit(code)

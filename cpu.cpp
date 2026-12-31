@@ -5,9 +5,12 @@
 #include "runtime.h"
 #include "shadow.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <numeric>
+#include <random>
 #include <set>
 #include <string>
 #include <ucontext.h>
@@ -34,6 +37,9 @@ struct Thread {
 ucontext_t main_program;
 std::vector<Thread> threads;
 int current = 0;
+std::mt19937 shuffle;
+bool shuffled = false;
+
 // How long threads may wait for each other before that counts as forever.
 constexpr int MOST_TURNS = 100000;
 
@@ -107,6 +113,18 @@ int count(int group, State state) {
     return found;
 }
 
+// The threads of a workgroup, by number in the first run and in any order after that. Then
+// some also miss this turn, so that one thread can get far ahead of another.
+std::vector<int> turn_order(int group) {
+    std::vector<int> order(simultas_threads);
+    std::iota(order.begin(), order.end(), group * simultas_threads);
+    if (shuffled) {
+        std::shuffle(order.begin(), order.end(), shuffle);
+        order.resize(1 + shuffle() % order.size());
+    }
+    return order;
+}
+
 // Let every thread of a workgroup run until it waits at a barrier or finishes. Threads
 // also take turns at every atomic, because they can wait for each other with those.
 // Returns false if they still wait for each other after many turns.
@@ -115,7 +133,8 @@ bool run_phase(int group) {
         if (turn == MOST_TURNS) {
             return false;
         }
-        for (current = group * simultas_threads; current < (group + 1) * simultas_threads; current++) {
+        for (int thread : turn_order(group)) {
+            current = thread;
             if (threads[current].state == RUNNING) {
                 swapcontext(&main_program, &threads[current].place);
             }
@@ -193,6 +212,9 @@ bool run_group(int group) {
 
 int main(int count, char **words) {
     int groups = count > 1 ? std::stoi(words[1]) : 1;
+    int seed = count > 2 ? std::stoi(words[2]) : 0;  // 0 means the threads go in order
+    shuffled = seed != 0;
+    shuffle.seed(seed);
     room.resize(simultas_size + 2 * MARGIN);
     data = room.data() + MARGIN;
     for (int i = 0; i < simultas_size; i++) {
