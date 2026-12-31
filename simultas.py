@@ -63,7 +63,7 @@ def run_orders(program, groups, orders):
         result = subprocess.run([program, str(groups), str(seed)], capture_output=True, text=True)
         worst = max(worst, result.returncode, key=abs)
         for line in result.stdout.splitlines():
-            seen.setdefault(line.split(" (thread")[0], line)
+            seen.setdefault(re.sub(r" \([^()]*threads? [^()]*\)$", "", line), line)
         if result.returncode not in (0, 1):
             break
     if worst:

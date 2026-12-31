@@ -15,7 +15,7 @@ missing. For now it finds races in small test kernels that run on the processor:
 
 ```
 $ python3 simultas.py tests/kernels/shift_race.cpp
-race: tests/kernels/shift_race.cpp:6 read and tests/kernels/shift_race.cpp:7 write (threads 0 and 1)
+race: tests/kernels/shift_race.cpp:6 read and tests/kernels/shift_race.cpp:7 write (data[1], threads 0 and 1)
     tests/kernels/shift_race.cpp:6  int next = data[i + 1];
     tests/kernels/shift_race.cpp:7  data[i] = next;
 ```

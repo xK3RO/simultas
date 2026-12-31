@@ -60,12 +60,23 @@ const char *name(int kind) {
     return names[kind];
 }
 
-void report(const simultas::Access &first, const simultas::Access &second) {
+// Such as "data[5]", or nothing for memory that has no name here.
+std::string place_name(uintptr_t address) {
+    long bytes = long(address) - long(uintptr_t(data));
+    if (address >= uintptr_t(__start_simultas_local) && address < uintptr_t(__stop_simultas_local)) {
+        return "LOCAL memory, ";
+    }
+    bool inside = bytes >= 0 && bytes < simultas_size * long(sizeof(int));
+    return inside ? "data[" + std::to_string(bytes / long(sizeof(int))) + "], " : "";
+}
+
+void report(const simultas::Access &first, const simultas::Access &second, uintptr_t address) {
     std::string one = std::string(first.where) + " " + name(first.kind);
     std::string two = std::string(second.where) + " " + name(second.kind);
     std::string line = "race: " + std::min(one, two) + " and " + std::max(one, two);
     if (races.insert(line).second) {
-        printf("%s (threads %d and %d)\n", line.c_str(), first.thread, second.thread);
+        printf("%s (%sthreads %d and %d)\n", line.c_str(), place_name(address).c_str(),
+               first.thread, second.thread);
     }
 }
 
@@ -228,7 +239,7 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
     check_range(now, pointer, bytes);
     for (unsigned long i = 0; i < bytes; i++) {
         if (memory[find(group, start + i)].add(now, earlier, clock.data())) {
-            report(earlier, now);
+            report(earlier, now, start + i);
         }
     }
     if (kind & simultas::RELEASE) {
