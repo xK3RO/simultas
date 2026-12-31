@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <numeric>
 #include <random>
@@ -36,6 +37,7 @@ struct Thread {
 
 ucontext_t main_program;
 std::vector<Thread> threads;
+std::vector<std::vector<char>> local_memory;  // of every workgroup that isn't running now
 int current = 0;
 std::mt19937 shuffle;
 bool shuffled = false;
@@ -125,22 +127,71 @@ std::vector<int> turn_order(int group) {
     return order;
 }
 
-// Let every thread of a workgroup run until it waits at a barrier or finishes. Threads
-// also take turns at every atomic, because they can wait for each other with those.
-// Returns false if they still wait for each other after many turns.
-bool run_phase(int group) {
-    for (int turn = 0; count(group, RUNNING); turn++) {
-        if (turn == MOST_TURNS) {
-            return false;
-        }
-        for (int thread : turn_order(group)) {
-            current = thread;
-            if (threads[current].state == RUNNING) {
-                swapcontext(&main_program, &threads[current].place);
-            }
+// The workgroups take turns too, but they share one place for LOCAL memory. So put this
+// workgroup's own copy there, and keep the one of the workgroup before it.
+void use_local_memory(int group) {
+    static int loaded = 0;
+    size_t size = __stop_simultas_local - __start_simultas_local;
+    if (size && group != loaded) {
+        local_memory[loaded].assign(__start_simultas_local, __stop_simultas_local);
+        local_memory[group].resize(size);
+        memcpy(__start_simultas_local, local_memory[group].data(), size);
+        loaded = group;
+    }
+}
+
+// Let the threads of a workgroup run until each waits at a barrier, finishes, or gets to
+// its next atomic.
+void take_turn(int group) {
+    use_local_memory(group);
+    for (int thread : turn_order(group)) {
+        current = thread;
+        if (threads[current].state == RUNNING) {
+            swapcontext(&main_program, &threads[current].place);
         }
     }
+}
+
+// Once every thread waits at the barrier, let them go on. Returns false if some threads
+// can never get there.
+bool pass_barrier(int group) {
+    int first = group * simultas_threads, last = first + simultas_threads;
+    int waiting = count(group, AT_BARRIER);
+    if (!waiting || count(group, RUNNING)) {
+        return true;
+    }
+    if (waiting < simultas_threads) {
+        printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
+               group, waiting, simultas_threads - waiting);
+        return false;
+    }
+    clocks.barrier(first, last);
+    for (int i = first; i < last; i++) {
+        threads[i].state = RUNNING;
+    }
     return true;
+}
+
+// Returns false if the kernel never ends.
+bool run_all(int groups) {
+    std::vector<int> left(groups);
+    std::iota(left.begin(), left.end(), 0);
+    for (int turn = 0; turn < MOST_TURNS; turn++) {
+        for (int group : left) {
+            take_turn(group);
+            if (!pass_barrier(group)) {
+                return false;
+            }
+        }
+        left.erase(std::remove_if(left.begin(), left.end(), [](int group) {
+            return count(group, FINISHED) == simultas_threads;
+        }), left.end());
+        if (left.empty()) {
+            return true;
+        }
+    }
+    printf("workgroup %d: threads wait for each other with atomics, and never go on\n", left[0]);
+    return false;
 }
 
 }  // namespace
@@ -185,31 +236,6 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
     }
 }
 
-// The workgroups run one after another, so they can use the same LOCAL memory. Returns
-// false if some threads wait at a barrier that the others never reach.
-bool run_group(int group) {
-    int first = group * simultas_threads, last = first + simultas_threads;
-    while (count(group, FINISHED) < simultas_threads) {
-        if (!run_phase(group)) {
-            printf("workgroup %d: threads wait for each other with atomics, and never go on\n", group);
-            return false;
-        }
-        int finished = count(group, FINISHED), waiting = count(group, AT_BARRIER);
-        if (finished && waiting) {
-            printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
-                   group, waiting, finished);
-            return false;
-        }
-        if (waiting) {
-            clocks.barrier(first, last);
-        }
-        for (int i = first; i < last && waiting; i++) {
-            threads[i].state = RUNNING;
-        }
-    }
-    return true;
-}
-
 int main(int count, char **words) {
     int groups = count > 1 ? std::stoi(words[1]) : 1;
     int seed = count > 2 ? std::stoi(words[2]) : 0;  // 0 means the threads go in order
@@ -225,10 +251,9 @@ int main(int count, char **words) {
     for (Thread &thread : threads) {
         start(thread);
     }
-    for (int group = 0; group < groups; group++) {
-        if (!run_group(group)) {
-            return 2;
-        }
+    local_memory.resize(groups);
+    if (!run_all(groups)) {
+        return 2;
     }
     if (races.empty()) {
         printf("no race\n");
