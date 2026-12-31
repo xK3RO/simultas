@@ -1,6 +1,6 @@
 // Runs the workgroups of a kernel on the processor, to try Simultas without a graphics
-// card. The threads take turns: each one runs until its next barrier. The order doesn't
-// matter for finding races, because shadow.h never looks at who came first.
+// card. The threads take turns: each one runs until its next barrier or atomic. The order
+// doesn't matter for finding races, because shadow.h never looks at who came first.
 #include "runtime.h"
 #include "shadow.h"
 
@@ -21,16 +21,21 @@ extern "C" __attribute__((weak)) char __start_simultas_local[], __stop_simultas_
 
 namespace {
 
+enum State { RUNNING, AT_BARRIER, FINISHED };
+
 struct Thread {
     ucontext_t place;
     std::vector<char> stack = std::vector<char>(256 * 1024);
     int phase = 1;
-    bool finished = false;
+    State state = RUNNING;
 };
 
 ucontext_t main_program;
 std::vector<Thread> threads;
 int current = 0;
+// How long threads may wait for each other before that counts as forever.
+constexpr int MOST_TURNS = 100000;
+
 // Room on both sides of data, so that a kernel that goes too far gets a message instead of
 // a crash.
 constexpr int MARGIN = 65536;
@@ -74,7 +79,7 @@ void check_range(const simultas::Access &now, const void *pointer, unsigned long
 
 void run_thread() {
     kernel(data);
-    threads[current].finished = true;
+    threads[current].state = FINISHED;
 }
 
 void start(Thread &thread) {
@@ -85,17 +90,35 @@ void start(Thread &thread) {
     makecontext(&thread.place, run_thread, 0);
 }
 
-// Let every thread of a workgroup run to its next barrier or its end. Returns how many
-// finished.
-int run_phase(int group) {
-    int finished = 0;
-    for (current = group * simultas_threads; current < (group + 1) * simultas_threads; current++) {
-        if (!threads[current].finished) {
-            swapcontext(&main_program, &threads[current].place);
-        }
-        finished += threads[current].finished;
+// Stop this thread and let the others go on. It continues from here at its next turn.
+void pause(State state) {
+    threads[current].state = state;
+    swapcontext(&threads[current].place, &main_program);
+}
+
+int count(int group, State state) {
+    int found = 0;
+    for (int i = group * simultas_threads; i < (group + 1) * simultas_threads; i++) {
+        found += threads[i].state == state;
     }
-    return finished;
+    return found;
+}
+
+// Let every thread of a workgroup run until it waits at a barrier or finishes. Threads
+// also take turns at every atomic, because they can wait for each other with those.
+// Returns false if they still wait for each other after many turns.
+bool run_phase(int group) {
+    for (int turn = 0; count(group, RUNNING); turn++) {
+        if (turn == MOST_TURNS) {
+            return false;
+        }
+        for (current = group * simultas_threads; current < (group + 1) * simultas_threads; current++) {
+            if (threads[current].state == RUNNING) {
+                swapcontext(&main_program, &threads[current].place);
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -109,7 +132,7 @@ extern "C" int simultas_cpu_group() {
 }
 
 extern "C" void simultas_cpu_barrier() {
-    swapcontext(&threads[current].place, &main_program);
+    pause(AT_BARRIER);
 }
 
 extern "C" void __simultas_barrier() {
@@ -120,6 +143,9 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
     simultas::Access now{current, current / simultas_threads, threads[current].phase, kind, where};
     simultas::Access earlier;
     check_range(now, pointer, bytes);
+    if (kind & simultas::ATOMIC) {
+        pause(RUNNING);
+    }
     for (unsigned long i = 0; i < bytes; i++) {
         uintptr_t address = uintptr_t(pointer) + i;
         int owner = is_local(address) ? now.group : -1;
@@ -132,15 +158,23 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
 // The workgroups run one after another, so they can use the same LOCAL memory. Returns
 // false if some threads wait at a barrier that the others never reach.
 bool run_group(int group) {
-    int finished = 0;
-    while (finished == 0) {
-        finished = run_phase(group);
+    int last = (group + 1) * simultas_threads;
+    while (count(group, FINISHED) < simultas_threads) {
+        if (!run_phase(group)) {
+            printf("workgroup %d: threads wait for each other with atomics, and never go on\n", group);
+            return false;
+        }
+        int finished = count(group, FINISHED), waiting = count(group, AT_BARRIER);
+        if (finished && waiting) {
+            printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
+                   group, waiting, finished);
+            return false;
+        }
+        for (int i = group * simultas_threads; i < last && waiting; i++) {
+            threads[i].state = RUNNING;
+        }
     }
-    if (finished < simultas_threads) {
-        printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
-               group, simultas_threads - finished, finished);
-    }
-    return finished == simultas_threads;
+    return true;
 }
 
 int main(int count, char **words) {
