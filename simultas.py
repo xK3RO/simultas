@@ -49,11 +49,17 @@ def compile_kernel(path, *options):
     return result.stderr
 
 
-def run(path):
+def wanted_groups(path):
+    """A kernel can say how many workgroups it is for, in a comment like "// groups: 4"."""
+    match = re.search(r"^// groups: (\d+)", path.read_text(), re.M)
+    return int(match[1]) if match else 1
+
+
+def run(path, groups=None):
     """Returns the exit code (1 if there is a race) and the output."""
     program = BUILD / path.stem
     compile_kernel(path, RUNNER, "-o", program)
-    result = subprocess.run([program], capture_output=True, text=True)
+    result = subprocess.run([program, str(groups or wanted_groups(path))], capture_output=True, text=True)
     return result.returncode, result.stdout
 
 
@@ -74,9 +80,10 @@ def explain(line):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=pathlib.Path, help="a file that uses kernel.h, like those in tests/kernels")
+    parser.add_argument("--groups", type=int, help="how many workgroups to run, 1 if the file doesn't say")
     options = parser.parse_args()
     build()
-    code, output = run(options.kernel)
+    code, output = run(options.kernel, options.groups)
     for line in output.splitlines():
         print(explain(line) if line.startswith("race: ") else line)
     sys.exit(code)

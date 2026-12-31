@@ -1,4 +1,4 @@
-// Runs one workgroup of a kernel on the processor, to try Simultas without a graphics
+// Runs the workgroups of a kernel on the processor, to try Simultas without a graphics
 // card. The threads take turns: each one runs until its next barrier. The order doesn't
 // matter for finding races, because shadow.h never looks at who came first.
 #include "kernel.h"
@@ -25,7 +25,7 @@ struct Thread {
 };
 
 ucontext_t main_program;
-std::vector<Thread> threads(THREADS);
+std::vector<Thread> threads;
 int current = 0;
 std::vector<int> data(SIZE);
 std::unordered_map<uintptr_t, simultas::Shadow> memory;
@@ -58,10 +58,11 @@ void start(Thread &thread) {
     makecontext(&thread.place, run_thread, 0);
 }
 
-// Let every thread run to its next barrier or its end. Returns how many finished.
-int run_phase() {
+// Let every thread of a workgroup run to its next barrier or its end. Returns how many
+// finished.
+int run_phase(int group) {
     int finished = 0;
-    for (current = 0; current < THREADS; current++) {
+    for (current = group * THREADS; current < (group + 1) * THREADS; current++) {
         if (!threads[current].finished) {
             swapcontext(&main_program, &threads[current].place);
         }
@@ -73,7 +74,11 @@ int run_phase() {
 }  // namespace
 
 extern "C" int simultas_cpu_thread() {
-    return current;
+    return current % THREADS;
+}
+
+extern "C" int simultas_cpu_group() {
+    return current / THREADS;
 }
 
 extern "C" void simultas_cpu_barrier() {
@@ -85,28 +90,41 @@ extern "C" void __simultas_barrier() {
 }
 
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
-    simultas::Access now{current, threads[current].phase, kind, where};
+    simultas::Access now{current, current / THREADS, threads[current].phase, kind, where};
+    simultas::Access earlier;
     for (unsigned long i = 0; i < bytes; i++) {
-        if (const simultas::Access *earlier = memory[uintptr_t(pointer) + i].add(now)) {
-            report(*earlier, now);
+        if (memory[uintptr_t(pointer) + i].add(now, earlier)) {
+            report(earlier, now);
         }
     }
 }
 
-int main() {
+// Returns false if some threads wait at a barrier that the others never reach.
+bool run_group(int group) {
+    int finished = 0;
+    while (finished == 0) {
+        finished = run_phase(group);
+    }
+    if (finished < THREADS) {
+        printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
+               group, THREADS - finished, finished);
+    }
+    return finished == THREADS;
+}
+
+int main(int count, char **words) {
+    int groups = count > 1 ? std::stoi(words[1]) : 1;
     for (int i = 0; i < SIZE; i++) {
         data[i] = i;
     }
+    threads.resize(groups * THREADS);
     for (Thread &thread : threads) {
         start(thread);
     }
-    int finished = 0;
-    while (finished == 0) {
-        finished = run_phase();
-    }
-    if (finished < THREADS) {
-        printf("%d threads wait at a barrier that the other %d never reach\n", THREADS - finished, finished);
-        return 2;
+    for (int group = 0; group < groups; group++) {
+        if (!run_group(group)) {
+            return 2;
+        }
     }
     if (races.empty()) {
         printf("no race\n");

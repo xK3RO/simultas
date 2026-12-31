@@ -8,40 +8,46 @@
 
 using namespace simultas;
 
+static bool races(const Access &old, const Access &now) {
+    bool same_group = old.group == now.group;
+    bool ordered = same_group && (old.phase != now.phase || old.thread == now.thread);
+    return !ordered && conflict(old.kind, now.kind);
+}
+
 static bool races_with_any(const std::vector<Access> &all, const Access &now) {
     for (const Access &old : all) {
-        if (old.phase == now.phase && old.thread != now.thread && conflict(old.kind, now.kind)) {
+        if (races(old, now)) {
             return true;
         }
     }
     return false;
 }
 
-static bool really_races(const Access *found, const Access &now) {
-    return found->phase == now.phase && found->thread != now.thread &&
-           conflict(found->kind, now.kind);
-}
-
 int main() {
     std::mt19937 random(1);
-    int races = 0, checks = 0;
+    int total = 0, checks = 0;
     for (int round = 0; round < 20000; round++) {
         Shadow shadow;
         std::vector<Access> all;
-        int phase = 1, threads = 1 + random() % 5, kinds = 1 + random() % 4;
+        int groups = 1 + random() % 3, threads = 1 + random() % 4, kinds = 1 + random() % 4;
+        // Each workgroup passes its barriers in its own time.
+        std::vector<int> phase(groups, 1);
         for (int step = 0; step < 30; step++) {
-            phase += random() % 8 == 0;
-            Access now{int(random() % threads), phase, int(random() % kinds), "here"};
-            const Access *found = shadow.add(now);
+            int group = random() % groups;
+            phase[group] += random() % 8 == 0;
+            int thread = group * threads + random() % threads;
+            Access now{thread, group, phase[group], int(random() % kinds), "here"};
+            Access race;
+            bool found = shadow.add(now, race);
             bool expected = races_with_any(all, now);
-            if ((found != nullptr) != expected || (found && !really_races(found, now))) {
+            if (found != expected || (found && !races(race, now))) {
                 printf("round %d, step %d: expected %d\n", round, step, expected);
                 return 1;
             }
             all.push_back(now);
-            races += expected;
+            total += expected;
             checks++;
         }
     }
-    printf("%d accesses, %d races, all as expected\n", checks, races);
+    printf("%d accesses, %d races, all as expected\n", checks, total);
 }
