@@ -148,6 +148,7 @@ private:
                 barriers.push_back(&at);
             }
         }
+        int saved = join_checks(places);
         for (const Place &place : places) {
             add_check(place);
         }
@@ -155,8 +156,49 @@ private:
             add_barrier(barrier);
         }
         if (!places.empty()) {
-            report(function, places, barriers.size());
+            report(function, places, barriers.size(), saved);
         }
+    }
+
+    // For something like data[i] += 1, only check the write. Whatever races with the read
+    // races with the write too, because they are in the same phase. Returns how many
+    // checks that saves.
+    static int join_checks(std::vector<Place> &places) {
+        std::vector<Place> kept;
+        for (const Place &place : places) {
+            if (!kept.empty() && same_statement(kept.back(), place) && covers(place.kind, kept.back().kind)) {
+                kept.back().kind = place.kind;
+            } else {
+                kept.push_back(place);
+            }
+        }
+        int saved = places.size() - kept.size();
+        places = kept;
+        return saved;
+    }
+
+    static bool same_statement(const Place &first, const Place &second) {
+        const DebugLoc &one = first.before->getDebugLoc(), &two = second.before->getDebugLoc();
+        if (first.pointer != second.pointer || first.bytes != second.bytes || !one || !two ||
+            first.before->getParent() != second.before->getParent() || one.getLine() != two.getLine()) {
+            return false;
+        }
+        for (Instruction *at = first.before; at != second.before; at = at->getNextNode()) {
+            if (is_barrier(*at) || (isa<CallBase>(at) && !isa<IntrinsicInst>(at))) {
+                return false;  // a new phase can start here
+            }
+        }
+        return true;
+    }
+
+    // Does everything that races with an access of the old kind race with the new one too?
+    static bool covers(int kind, int old) {
+        for (int other = 0; other < 4; other++) {
+            if (simultas::conflict(other, old) && !simultas::conflict(other, kind)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static void add_check(const Place &place) {
@@ -178,13 +220,13 @@ private:
         build.CreateCall(passed);
     }
 
-    static void report(const Function &function, const std::vector<Place> &places, size_t barriers) {
+    static void report(const Function &function, const std::vector<Place> &places, size_t barriers, int saved) {
         int reads = 0, writes = 0, atomics = 0;
         for (const Place &place : places) {
             (place.kind & simultas::ATOMIC ? atomics : place.kind & simultas::WRITE ? writes : reads)++;
         }
         errs() << "simultas: " << function.getName() << ": " << reads << " reads, " << writes
-               << " writes, " << atomics << " atomics, " << barriers << " barriers\n";
+               << " writes, " << atomics << " atomics, " << barriers << " barriers, " << saved << " joined\n";
     }
 };
 

@@ -30,6 +30,7 @@ CONDITIONS = {
 ACCESSES = {
     "read": "sum += data[{}];",
     "write": "data[{}] = i;",
+    "change": "data[{}] += i + 1;",
     "atomic": "atomic_add(&data[{}], 1);",
 }
 
