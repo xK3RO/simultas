@@ -1,0 +1,9 @@
+// The functions that the pass calls from inside a kernel.
+#pragma once
+
+// Before every access to shared memory. The kind is explained in shadow.h, and where is
+// a file name and line, such as "blur.cpp:12".
+extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where);
+
+// After every barrier.
+extern "C" void __simultas_barrier();

@@ -9,17 +9,44 @@ Simultas is meant to say when it happens and which two lines did it.
 
 ## What works today
 
-This is the start. `shadow.h` has the rules that decide if two threads race: two
-accesses to the same byte, between the same two barriers, from different threads, with
-at least one write, and not both atomic. Nothing has run on a graphics card yet.
-
-`shadow.h` only remembers eight accesses for each byte. The test compares it with a slow
-check that remembers all of them, on 600,000 random accesses:
+This is an early version, and **it has not run on a graphics card yet**. It finds races
+in small test kernels that run on the processor instead:
 
 ```
-mkdir -p build
-clang++ -std=c++17 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
+$ build/shift_race
+race: tests/kernels/shift_race.cpp:6 read and tests/kernels/shift_race.cpp:7 write (threads 0 and 1)
 ```
+
+The 12 kernels in `tests/kernels` come in pairs, one with a race and one with the race
+fixed. Simultas reports exactly the lines of each race, and nothing for the fixed ones.
+
+It knows about barriers and atomics, but only for one workgroup, and only for global
+memory. It doesn't know yet that an atomic can also be used as a lock, so a program that
+does that would get a false alarm.
+
+## How it works
+
+1. `pass.cpp` is a pass for the LLVM compiler. It adds a call before every read and
+   write of memory that threads can share, and after every barrier.
+2. `shadow.h` has the rules. Two accesses race when they touch the same byte between the
+   same two barriers, come from different threads, at least one of them writes, and they
+   are not both atomic. It remembers only eight accesses for each byte.
+3. `cpu.cpp` runs the 16 threads of a kernel one after another, up to the next barrier.
+   That is enough to find a race even if this run got the right answer, because the
+   rules don't look at which thread came first.
+
+## Testing it
+
+You need Linux, Python 3 and LLVM with its development files. On Ubuntu 24.04 those are
+`clang-18` and `llvm-18-dev`.
+
+```
+LLVM_CONFIG=llvm-config-18 python3 test.py
+clang++-18 -std=c++17 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
+```
+
+The second test compares `shadow.h` with a slow check that remembers every access, on
+600,000 random accesses.
 
 ## Earlier work
 

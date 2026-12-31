@@ -1,0 +1,168 @@
+// An LLVM pass that adds a call before every access to memory that threads can share,
+// and one after every barrier. runtime.h lists the calls.
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include "shadow.h"
+
+using namespace llvm;
+
+namespace {
+
+// AMD's address spaces: https://llvm.org/docs/AMDGPUUsage.html#address-spaces
+// A pointer in the flat space can point to any of the others.
+enum Space { FLAT = 0, GLOBAL = 1 };
+
+struct Place {
+    Instruction *before;
+    Value *pointer;
+    Value *bytes;
+    int kind;
+};
+
+
+bool shared(const Value *pointer) {
+    unsigned space = pointer->getType()->getPointerAddressSpace();
+    // Memory made by the function itself is private to its thread.
+    return (space == FLAT || space == GLOBAL) && !isa<AllocaInst>(getUnderlyingObject(pointer));
+}
+
+void add_place(std::vector<Place> &places, Instruction &at, Value *pointer, Value *bytes, int kind) {
+    if (shared(pointer)) {
+        places.push_back({&at, pointer, bytes, kind});
+    }
+}
+
+Value *size_of(Instruction &at, Type *type) {
+    uint64_t bytes = at.getModule()->getDataLayout().getTypeStoreSize(type);
+    return ConstantInt::get(Type::getInt64Ty(at.getContext()), bytes);
+}
+
+void find_accesses(std::vector<Place> &places, Instruction &at) {
+    using namespace simultas;
+    int atomic = at.isAtomic() ? ATOMIC : 0;
+    if (auto *load = dyn_cast<LoadInst>(&at)) {
+        add_place(places, at, load->getPointerOperand(), size_of(at, load->getType()), READ | atomic);
+    } else if (auto *store = dyn_cast<StoreInst>(&at)) {
+        Type *type = store->getValueOperand()->getType();
+        add_place(places, at, store->getPointerOperand(), size_of(at, type), WRITE | atomic);
+    } else if (auto *change = dyn_cast<AtomicRMWInst>(&at)) {
+        Type *type = change->getValOperand()->getType();
+        add_place(places, at, change->getPointerOperand(), size_of(at, type), WRITE | ATOMIC);
+    } else if (auto *swap = dyn_cast<AtomicCmpXchgInst>(&at)) {
+        Type *type = swap->getNewValOperand()->getType();
+        add_place(places, at, swap->getPointerOperand(), size_of(at, type), WRITE | ATOMIC);
+    } else if (auto *fill = dyn_cast<MemIntrinsic>(&at)) {  // memset, memcpy and memmove
+        if (auto *copy = dyn_cast<MemTransferInst>(fill)) {
+            add_place(places, at, copy->getRawSource(), copy->getLength(), READ);
+        }
+        add_place(places, at, fill->getRawDest(), fill->getLength(), WRITE);
+    }
+}
+
+bool is_barrier(const Instruction &at) {
+    auto *call = dyn_cast<CallBase>(&at);
+    const Function *called = call ? call->getCalledFunction() : nullptr;
+    // The second name is the barrier of cpu.cpp, which runs kernels without a graphics card.
+    return called && (called->getName().starts_with("llvm.amdgcn.s.barrier") ||
+                      called->getName() == "simultas_cpu_barrier");
+}
+
+std::string file_and_line(const DILocation *line) {
+    return (line->getFilename() + ":" + Twine(line->getLine())).str();
+}
+
+// A small function is often copied into its caller, so name the caller too.
+std::string name_of(const DebugLoc &debug) {
+    if (!debug) {
+        return "unknown line";
+    }
+    const DILocation *line = debug.get();
+    std::string name = file_and_line(line);
+    while ((line = line->getInlinedAt())) {
+        name += " called from " + file_and_line(line);
+    }
+    return name;
+}
+
+class Simultas : public PassInfoMixin<Simultas> {
+public:
+    PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
+        for (Function &function : module) {
+            if (!function.isDeclaration() && !function.getName().starts_with("__simultas_")) {
+                change(function);
+            }
+        }
+        return PreservedAnalyses::none();
+    }
+
+    static bool isRequired() {
+        return true;
+    }
+
+private:
+    static void change(Function &function) {
+        std::vector<Place> places;
+        std::vector<Instruction *> barriers;
+        for (Instruction &at : instructions(function)) {
+            find_accesses(places, at);
+            if (is_barrier(at)) {
+                barriers.push_back(&at);
+            }
+        }
+        for (const Place &place : places) {
+            add_check(place);
+        }
+        for (Instruction *barrier : barriers) {
+            add_barrier(barrier);
+        }
+        if (!places.empty()) {
+            report(function, places, barriers.size());
+        }
+    }
+
+    static void add_check(const Place &place) {
+        IRBuilder<> build(place.before);
+        Type *pointer = build.getPtrTy();
+        Module *module = place.before->getModule();
+        FunctionCallee check = module->getOrInsertFunction(
+            "__simultas_access", build.getVoidTy(), pointer, build.getInt64Ty(), build.getInt32Ty(), pointer);
+        Value *where = build.CreateGlobalString(name_of(place.before->getDebugLoc()), "simultas.where");
+        build.CreateCall(check, {build.CreateAddrSpaceCast(place.pointer, pointer),
+                                 build.CreateZExtOrTrunc(place.bytes, build.getInt64Ty()),
+                                 build.getInt32(place.kind),
+                                 build.CreateAddrSpaceCast(where, pointer)});
+    }
+
+    static void add_barrier(Instruction *barrier) {
+        IRBuilder<> build(barrier->getNextNode());
+        FunctionCallee passed = barrier->getModule()->getOrInsertFunction("__simultas_barrier", build.getVoidTy());
+        build.CreateCall(passed);
+    }
+
+    static void report(const Function &function, const std::vector<Place> &places, size_t barriers) {
+        int reads = 0, writes = 0, atomics = 0;
+        for (const Place &place : places) {
+            (place.kind & simultas::ATOMIC ? atomics : place.kind & simultas::WRITE ? writes : reads)++;
+        }
+        errs() << "simultas: " << function.getName() << ": " << reads << " reads, " << writes
+               << " writes, " << atomics << " atomics, " << barriers << " barriers\n";
+    }
+};
+
+}  // namespace
+
+extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
+    return {LLVM_PLUGIN_API_VERSION, "simultas", "1", [](PassBuilder &builder) {
+        // Last, so the checks don't stop the compiler from improving the program.
+        builder.registerOptimizerLastEPCallback([](ModulePassManager &passes, auto...) {
+            passes.addPass(Simultas());
+        });
+    }};
+}
