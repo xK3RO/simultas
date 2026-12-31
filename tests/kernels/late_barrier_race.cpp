@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 // There is a barrier, but thread 0 writes after it, while the others read.
 KERNEL void kernel(int *data) {

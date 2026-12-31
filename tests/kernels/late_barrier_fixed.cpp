@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 KERNEL void kernel(int *data) {
     int i = thread_number();

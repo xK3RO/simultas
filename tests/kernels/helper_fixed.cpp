@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 SHARED_CODE __attribute__((noinline)) void put(int *place, int number) {
     *place = number;

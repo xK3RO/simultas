@@ -14,9 +14,14 @@ added to a program for one, but the part that keeps track of memory on the card 
 missing. For now it finds races in small test kernels that run on the processor:
 
 ```
-$ build/shift_race
+$ python3 simultas.py tests/kernels/shift_race.cpp
 race: tests/kernels/shift_race.cpp:6 read and tests/kernels/shift_race.cpp:7 write (threads 0 and 1)
+    tests/kernels/shift_race.cpp:6  int next = data[i + 1];
+    tests/kernels/shift_race.cpp:7  data[i] = next;
 ```
+
+You can check a kernel of your own the same way. Include `kernel.h`, which has the few
+functions a kernel can use, and name it `kernel` like the ones in `tests/kernels`.
 
 The 12 kernels in `tests/kernels` come in pairs, one with a race and one with the race
 fixed. Simultas reports exactly the lines of each race, and nothing for the fixed ones.
@@ -42,7 +47,8 @@ You need Linux, Python 3 and LLVM with its development files. On Ubuntu 24.04 th
 `clang-18` and `llvm-18-dev`.
 
 ```
-LLVM_CONFIG=llvm-config-18 python3 test.py
+export LLVM_CONFIG=llvm-config-18
+python3 test.py
 clang++-18 -std=c++17 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
 ```
 

@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 // Each thread copies its neighbor's number while the neighbor changes it.
 KERNEL void kernel(int *data) {

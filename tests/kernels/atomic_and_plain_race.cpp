@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 // Being atomic on one side only doesn't help.
 KERNEL void kernel(int *data) {

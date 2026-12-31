@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 // Threads that write different bytes of the same number don't race.
 KERNEL void kernel(int *data) {

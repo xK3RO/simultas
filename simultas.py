@@ -1,0 +1,86 @@
+"""Look for data races in a kernel, by running it on the processor."""
+import argparse
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+BUILD = HERE / "build"
+PASS = BUILD / "simultas.so"
+RUNNER = BUILD / "cpu.o"
+CONFIG = os.environ.get("LLVM_CONFIG", "llvm-config")
+
+
+def config(option):
+    try:
+        return subprocess.run([CONFIG, option], check=True, capture_output=True, text=True).stdout.split()
+    except FileNotFoundError:
+        raise SystemExit(f"{CONFIG} was not found. Install LLVM's development files, and set "
+                         "LLVM_CONFIG if yours has another name, such as llvm-config-18.")
+
+
+def clang():
+    return f"{config('--bindir')[0]}/clang++"
+
+
+def out_of_date(result, sources):
+    return not result.exists() or any(s.stat().st_mtime > result.stat().st_mtime for s in sources)
+
+
+def build():
+    """Compile the pass and the runner, if they changed."""
+    BUILD.mkdir(exist_ok=True)
+    sources = [HERE / "pass.cpp", HERE / "cpu.cpp", *HERE.glob("*.h")]
+    if out_of_date(PASS, sources) or out_of_date(RUNNER, sources):
+        subprocess.run([clang(), *config("--cxxflags"), "-std=c++17", "-Wall", "-shared", "-fPIC",
+                        "-fno-rtti", HERE / "pass.cpp", "-o", PASS], check=True)
+        subprocess.run([clang(), "-std=c++17", "-Wall", "-O2", "-c", HERE / "cpu.cpp", "-o", RUNNER],
+                       check=True)
+
+
+def compile_kernel(path, *options):
+    """Compile a kernel with the checks added. Returns what the pass says it did."""
+    command = [clang(), "-std=c++17", "-O1", "-g", f"-fpass-plugin={PASS}", "-I", HERE, *options, path]
+    result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise SystemExit(result.stderr)
+    return result.stderr
+
+
+def run(path):
+    """Returns the exit code (1 if there is a race) and the output."""
+    program = BUILD / path.stem
+    compile_kernel(path, RUNNER, "-o", program)
+    result = subprocess.run([program], capture_output=True, text=True)
+    return result.returncode, result.stdout
+
+
+def source_line(path, number):
+    try:
+        return pathlib.Path(path).read_text().splitlines()[int(number) - 1].strip()
+    except (OSError, IndexError):
+        return ""
+
+
+def explain(line):
+    """Show the code of both sides under a line like "race: a.cpp:6 read and a.cpp:7 write"."""
+    places = dict.fromkeys(re.findall(r"(\S+):(\d+)", line))
+    code = [f"    {path}:{number}  {source_line(path, number)}" for path, number in places]
+    return "\n".join([line, *code])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kernel", type=pathlib.Path, help="a file that uses kernel.h, like those in tests/kernels")
+    options = parser.parse_args()
+    build()
+    code, output = run(options.kernel)
+    for line in output.splitlines():
+        print(explain(line) if line.startswith("race: ") else line)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

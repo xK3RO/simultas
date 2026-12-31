@@ -1,4 +1,4 @@
-#include "../../kernel.h"
+#include "kernel.h"
 
 // Each thread writes two bytes, so it also writes the first byte of the next thread.
 KERNEL void kernel(int *data) {
