@@ -1,7 +1,7 @@
 """Runs every kernel in tests/kernels on the processor.
 
-A line that is part of a race is marked with // RACE, and exactly those lines have to be
-reported. Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without
+A line that is part of a race is marked with // RACE, and one that can't be checked with
+// UNKNOWN. Exactly those lines have to be reported. Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without
 the card, but the pass has to add the same number of checks there.
 """
 import sys
@@ -11,18 +11,24 @@ import simultas
 AMD = ["-x", "hip", "--cuda-device-only", "--offload-arch=gfx1201", "-nogpuinc", "-nogpulib", "-S"]
 
 
-def marked_lines(path):
+def marked_lines(path, mark):
     lines = path.read_text().splitlines()
-    return {number for number, line in enumerate(lines, 1) if line.endswith("// RACE")}
+    return {number for number, line in enumerate(lines, 1) if line.endswith(f"// {mark}")}
+
+
+def reported_lines(path, output, start):
+    lines = [line for line in output.splitlines() if line.startswith(start)]
+    return set(simultas.lines_in("\n".join(lines), path.name))
 
 
 def check(path):
     code, output = simultas.run(path)
-    found = set(simultas.lines_in(output, path.name))
-    expected = marked_lines(path)
+    races = marked_lines(path, "RACE")
+    right = (reported_lines(path, output, "race") == races
+             and reported_lines(path, output, "not checked") == marked_lines(path, "UNKNOWN"))
     cpu = simultas.compile_kernel(path, "-S", "-o", "/dev/null")
     amd = simultas.compile_kernel(path, *AMD, "-o", simultas.BUILD / f"{path.stem}.s")
-    correct = found == expected and code == bool(expected) and cpu == amd
+    correct = right and code == bool(races) and cpu == amd
     print(f"{'ok   ' if correct else 'WRONG'} {path.stem}", flush=True)
     if not correct:
         print(output, cpu, amd, sep="\n")

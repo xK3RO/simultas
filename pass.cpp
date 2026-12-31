@@ -78,6 +78,26 @@ bool is_barrier(const Instruction &at) {
                       called->getName() == "simultas_cpu_barrier");
 }
 
+// Code that can use memory without the pass seeing how. Most often a function that is only
+// declared here, so its code never went through the pass.
+std::string unknown_code(const Instruction &at) {
+    auto *call = dyn_cast<CallBase>(&at);
+    if (!call || is_barrier(at) || call->doesNotAccessMemory() || isa<MemIntrinsic>(call)) {
+        return "";
+    }
+    if (call->isInlineAsm()) {
+        return "assembly";
+    }
+    const Function *called = call->getCalledFunction();
+    if (!called) {
+        return "a function pointer";
+    }
+    bool harmless = called->onlyAccessesInaccessibleMemory() || isa<DbgInfoIntrinsic>(call) ||
+                    called->getName().starts_with("simultas_") ||
+                    called->getName().starts_with("llvm.lifetime");
+    return harmless || !called->isDeclaration() ? "" : called->getName().str();
+}
+
 std::string file_and_line(const DILocation *line) {
     if (line->getLine() == 0) {
         // The compiler merged two lines into one instruction, so neither is right.
@@ -120,6 +140,10 @@ private:
         std::vector<Instruction *> barriers;
         for (Instruction &at : instructions(function)) {
             find_accesses(places, at);
+            std::string unknown = unknown_code(at);
+            if (!unknown.empty()) {
+                errs() << "simultas: not checked: " << unknown << " at " << name_of(at.getDebugLoc()) << "\n";
+            }
             if (is_barrier(at)) {
                 barriers.push_back(&at);
             }

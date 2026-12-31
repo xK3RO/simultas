@@ -35,6 +35,9 @@ A kernel runs as one workgroup of 16 threads. To use more, put a line like `// g
 in the file or add `--groups 4`. A barrier only waits for its own workgroup, so many
 kernels that are fine in one workgroup have a race in two.
 
+Functions from other files and assembly have no checks in them, so Simultas prints
+`not checked` with their line. Then "no race" only counts for the rest.
+
 ## How it works
 
 1. `pass.cpp` is a pass for the LLVM compiler. It adds a call before every read and
