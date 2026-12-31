@@ -9,8 +9,9 @@ Simultas is meant to say when it happens and which two lines did it.
 
 ## What works today
 
-This is an early version, and **it has not run on a graphics card yet**. It finds races
-in small test kernels that run on the processor instead:
+This is an early version, and **it has not run on a graphics card yet**. The checks can be
+added to a program for one, but the part that keeps track of memory on the card is
+missing. For now it finds races in small test kernels that run on the processor:
 
 ```
 $ build/shift_race
@@ -44,6 +45,9 @@ You need Linux, Python 3 and LLVM with its development files. On Ubuntu 24.04 th
 LLVM_CONFIG=llvm-config-18 python3 test.py
 clang++-18 -std=c++17 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
 ```
+
+The first test runs the kernels on the processor. It also compiles each one for an RX 9070
+XT, with the checks added, but it can't run those. ROCm isn't needed.
 
 The second test compares `shadow.h` with a slow check that remembers every access, on
 600,000 random accesses.

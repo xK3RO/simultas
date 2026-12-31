@@ -1,7 +1,8 @@
 """Builds Simultas and runs every kernel in tests/kernels on the processor.
 
 A line that is part of a race is marked with // RACE, and exactly those lines have to be
-reported.
+reported. Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without
+the card, but the pass has to add the same number of checks there.
 """
 import os
 import pathlib
@@ -11,6 +12,7 @@ import sys
 
 CONFIG = os.environ.get("LLVM_CONFIG", "llvm-config")
 BUILD = pathlib.Path("build")
+AMD = ["-x", "hip", "--cuda-device-only", "--offload-arch=gfx1201", "-nogpuinc", "-nogpulib", "-S"]
 
 
 def config(option):
@@ -26,10 +28,13 @@ def build_pass():
     subprocess.run([CLANG, "-std=c++17", "-Wall", "-O2", "-c", "cpu.cpp", "-o", BUILD / "cpu.o"], check=True)
 
 
-def run_on_cpu(path):
-    program = BUILD / path.stem
-    subprocess.run([CLANG, "-std=c++17", "-O1", "-g", f"-fpass-plugin={BUILD / 'simultas.so'}",
-                    path, BUILD / "cpu.o", "-o", program], check=True, stderr=subprocess.DEVNULL)
+def compile_kernel(path, *options):
+    """Returns what the pass says it did."""
+    command = [CLANG, "-std=c++17", "-O1", "-g", f"-fpass-plugin={BUILD / 'simultas.so'}", *options, path]
+    return subprocess.run(command, check=True, stderr=subprocess.PIPE, text=True).stderr
+
+
+def run(program):
     return subprocess.run([program], capture_output=True, text=True, timeout=60).stdout
 
 
@@ -39,12 +44,15 @@ def marked_lines(path):
 
 
 def check(path):
-    output = run_on_cpu(path)
+    program = BUILD / path.stem
+    cpu = compile_kernel(path, BUILD / "cpu.o", "-o", program)
+    amd = compile_kernel(path, *AMD, "-o", BUILD / f"{path.stem}.s")
+    output = run(program)
     found = {int(number) for number in re.findall(rf"{path.name}:(\d+)", output)}
-    correct = found == marked_lines(path) and (found or output == "no race\n")
+    correct = found == marked_lines(path) and (found or output == "no race\n") and cpu == amd
     print(f"{'ok   ' if correct else 'WRONG'} {path.stem}")
     if not correct:
-        print(output)
+        print(output, cpu, amd, sep="\n")
     return correct
 
 

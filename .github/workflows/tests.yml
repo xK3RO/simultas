@@ -1,0 +1,18 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18-dev
+      - run: LLVM_CONFIG=llvm-config-18 python3 test.py
+      - run: clang++-18 -std=c++17 -O2 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
