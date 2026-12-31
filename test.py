@@ -1,7 +1,7 @@
 """Runs every kernel in tests/kernels on the processor.
 
 A line that is part of a race is marked with // RACE, and one that can't be checked with
-// UNKNOWN. Exactly those lines have to be reported. Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without
+// UNKNOWN, and one that goes past the end of the memory with // OUTSIDE. Exactly those lines have to be reported. Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without
 the card, but the pass has to add the same number of checks there.
 """
 import sys
@@ -24,11 +24,13 @@ def reported_lines(path, output, start):
 def check(path):
     code, output = simultas.run(path)
     races = marked_lines(path, "RACE")
+    outside = marked_lines(path, "OUTSIDE")
     right = (reported_lines(path, output, "race") == races
+             and reported_lines(path, output, "outside") == outside
              and reported_lines(path, output, "not checked") == marked_lines(path, "UNKNOWN"))
     cpu = simultas.compile_kernel(path, "-S", "-o", "/dev/null")
     amd = simultas.compile_kernel(path, *AMD, "-o", simultas.BUILD / f"{path.stem}.s")
-    correct = right and code == bool(races) and cpu == amd
+    correct = right and code == bool(races or outside) and cpu == amd
     print(f"{'ok   ' if correct else 'WRONG'} {path.stem}", flush=True)
     if not correct:
         print(output, cpu, amd, sep="\n")

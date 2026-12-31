@@ -36,6 +36,8 @@ in the file or add `--groups 4`. `--threads` sets the threads in each workgroup,
 `--size` how many numbers `data` has. A barrier only waits for its own workgroup, so many
 kernels that are fine in one workgroup have a race in two.
 
+A read or write past either end of `data` is reported as `outside`.
+
 Functions from other files and assembly have no checks in them, so Simultas prints
 `not checked` with their line. Then "no race" only counts for the rest.
 

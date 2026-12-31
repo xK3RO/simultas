@@ -56,7 +56,7 @@ def wanted_groups(path):
 
 
 def run(path, groups=None, settings=()):
-    """Returns the exit code (1 if there is a race) and the output, with a line for
+    """Returns the exit code (1 if something is wrong) and the output, with a line for
     everything that couldn't be checked."""
     program = BUILD / path.stem
     notes = compile_kernel(path, *settings, RUNNER, "-o", program)
@@ -78,7 +78,7 @@ def source_line(path, number):
 
 
 def explain(line):
-    """Show the code of both sides under a line like "race: a.cpp:6 read and a.cpp:7 write"."""
+    """Show the code of each place under a line like "race: a.cpp:6 read and a.cpp:7 write"."""
     places = dict.fromkeys(re.findall(r"(\S+):(\d+)", line))
     code = [f"    {path}:{number}  {source_line(path, number)}" for path, number in places]
     return "\n".join([line, *code])
@@ -95,7 +95,7 @@ def main():
     settings = [f"-DSIMULTAS_THREADS={options.threads}", f"-DSIMULTAS_SIZE={options.size}"]
     code, output = run(options.kernel, options.groups, settings)
     for line in output.splitlines():
-        print(explain(line) if line.startswith("race: ") else line)
+        print(explain(line) if line.startswith(("race: ", "outside: ")) else line)
     sys.exit(code)
 
 

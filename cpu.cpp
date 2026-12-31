@@ -31,7 +31,12 @@ struct Thread {
 ucontext_t main_program;
 std::vector<Thread> threads;
 int current = 0;
-std::vector<int> data;
+// Room on both sides of data, so that a kernel that goes too far gets a message instead of
+// a crash.
+constexpr int MARGIN = 65536;
+std::vector<int> room;
+int *data;
+std::set<std::string> outside;
 // Every workgroup has its own LOCAL memory at the same address, so those get their number
 // here, and -1 stands for global memory.
 std::map<std::pair<int, uintptr_t>, simultas::Shadow> memory;
@@ -55,8 +60,20 @@ bool is_local(uintptr_t address) {
     return address >= uintptr_t(__start_simultas_local) && address < uintptr_t(__stop_simultas_local);
 }
 
+void check_range(const simultas::Access &now, const void *pointer, unsigned long bytes) {
+    long start = static_cast<const char *>(pointer) - reinterpret_cast<const char *>(data);
+    long end = start + long(bytes);
+    long size = simultas_size * long(sizeof(int)), margin = MARGIN * long(sizeof(int));
+    bool near = start >= -margin && end <= size + margin;
+    if (near && (start < 0 || end > size) && outside.insert(now.where).second) {
+        long place = start < 0 ? (start - 3) / 4 : start / 4;
+        printf("outside: %s %s at data[%ld], which has %d numbers (thread %d)\n", now.where,
+               name(now.kind), place, simultas_size, now.thread);
+    }
+}
+
 void run_thread() {
-    kernel(data.data());
+    kernel(data);
     threads[current].finished = true;
 }
 
@@ -102,6 +119,7 @@ extern "C" void __simultas_barrier() {
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
     simultas::Access now{current, current / simultas_threads, threads[current].phase, kind, where};
     simultas::Access earlier;
+    check_range(now, pointer, bytes);
     for (unsigned long i = 0; i < bytes; i++) {
         uintptr_t address = uintptr_t(pointer) + i;
         int owner = is_local(address) ? now.group : -1;
@@ -127,8 +145,10 @@ bool run_group(int group) {
 
 int main(int count, char **words) {
     int groups = count > 1 ? std::stoi(words[1]) : 1;
+    room.resize(simultas_size + 2 * MARGIN);
+    data = room.data() + MARGIN;
     for (int i = 0; i < simultas_size; i++) {
-        data.push_back(i);
+        data[i] = i;
     }
     threads.resize(groups * simultas_threads);
     for (Thread &thread : threads) {
@@ -142,5 +162,5 @@ int main(int count, char **words) {
     if (races.empty()) {
         printf("no race\n");
     }
-    return races.empty() ? 0 : 1;
+    return races.empty() && outside.empty() ? 0 : 1;
 }
