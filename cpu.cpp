@@ -7,13 +7,16 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
 #include <ucontext.h>
-#include <unordered_map>
 #include <vector>
 
 KERNEL void kernel(int *data);
+
+// The linker makes these two when a kernel has LOCAL memory.
+extern "C" __attribute__((weak)) char __start_simultas_local[], __stop_simultas_local[];
 
 namespace {
 
@@ -28,7 +31,9 @@ ucontext_t main_program;
 std::vector<Thread> threads;
 int current = 0;
 std::vector<int> data(SIZE);
-std::unordered_map<uintptr_t, simultas::Shadow> memory;
+// Every workgroup has its own LOCAL memory at the same address, so those get their number
+// here, and -1 stands for global memory.
+std::map<std::pair<int, uintptr_t>, simultas::Shadow> memory;
 std::set<std::string> races;
 
 const char *name(int kind) {
@@ -43,6 +48,10 @@ void report(const simultas::Access &first, const simultas::Access &second) {
     if (races.insert(line).second) {
         printf("%s (threads %d and %d)\n", line.c_str(), first.thread, second.thread);
     }
+}
+
+bool is_local(uintptr_t address) {
+    return address >= uintptr_t(__start_simultas_local) && address < uintptr_t(__stop_simultas_local);
 }
 
 void run_thread() {
@@ -93,13 +102,16 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
     simultas::Access now{current, current / THREADS, threads[current].phase, kind, where};
     simultas::Access earlier;
     for (unsigned long i = 0; i < bytes; i++) {
-        if (memory[uintptr_t(pointer) + i].add(now, earlier)) {
+        uintptr_t address = uintptr_t(pointer) + i;
+        int owner = is_local(address) ? now.group : -1;
+        if (memory[{owner, address}].add(now, earlier)) {
             report(earlier, now);
         }
     }
 }
 
-// Returns false if some threads wait at a barrier that the others never reach.
+// The workgroups run one after another, so they can use the same LOCAL memory. Returns
+// false if some threads wait at a barrier that the others never reach.
 bool run_group(int group) {
     int finished = 0;
     while (finished == 0) {

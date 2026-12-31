@@ -8,6 +8,8 @@ constexpr int SIZE = 256;    // numbers in the memory that every thread shares
 #ifdef __HIP__
 #define KERNEL extern "C" __attribute__((global))
 #define SHARED_CODE __attribute__((device))
+// Memory that only one workgroup shares, like LOCAL int numbers[THREADS];
+#define LOCAL static __attribute__((shared))
 
 SHARED_CODE inline int thread_number() {
     return __builtin_amdgcn_workitem_id_x();
@@ -26,6 +28,7 @@ SHARED_CODE inline void barrier() {
 #else
 #define KERNEL extern "C"
 #define SHARED_CODE
+#define LOCAL static __attribute__((section("simultas_local")))
 
 extern "C" int simultas_cpu_thread();
 extern "C" int simultas_cpu_group();

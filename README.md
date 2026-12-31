@@ -26,8 +26,8 @@ functions a kernel can use, and name it `kernel` like the ones in `tests/kernels
 The kernels in `tests/kernels` come in pairs, one with a race and one with the race
 fixed. Simultas reports exactly the lines of each race, and nothing for the fixed ones.
 
-It knows about barriers, atomics and workgroups, but only for global memory. It doesn't
-know yet that an atomic can also be used as a lock, so a program that does that would get
+It knows about barriers, atomics, workgroups, global memory, and the local memory that
+one workgroup shares (`LOCAL` in `kernel.h`, `__shared__` in HIP). It doesn't know yet that an atomic can also be used as a lock, so a program that does that would get
 a false alarm.
 
 A kernel runs as one workgroup of 16 threads. To use more, put a line like `// groups: 4`

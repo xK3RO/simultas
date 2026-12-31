@@ -17,7 +17,7 @@ namespace {
 
 // AMD's address spaces: https://llvm.org/docs/AMDGPUUsage.html#address-spaces
 // A pointer in the flat space can point to any of the others.
-enum Space { FLAT = 0, GLOBAL = 1 };
+enum Space { FLAT = 0, GLOBAL = 1, LOCAL = 3 };
 
 struct Place {
     Instruction *before;
@@ -30,7 +30,7 @@ struct Place {
 bool shared(const Value *pointer) {
     unsigned space = pointer->getType()->getPointerAddressSpace();
     // Memory made by the function itself is private to its thread.
-    return (space == FLAT || space == GLOBAL) && !isa<AllocaInst>(getUnderlyingObject(pointer));
+    return (space == FLAT || space == GLOBAL || space == LOCAL) && !isa<AllocaInst>(getUnderlyingObject(pointer));
 }
 
 void add_place(std::vector<Place> &places, Instruction &at, Value *pointer, Value *bytes, int kind) {
