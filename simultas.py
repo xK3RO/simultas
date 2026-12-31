@@ -63,6 +63,11 @@ def run(path, groups=None):
     return result.returncode, result.stdout
 
 
+def lines_in(report, name):
+    """The line numbers of one file that a report mentions."""
+    return [int(number) for number in re.findall(rf"{re.escape(name)}:(\d+)", report)]
+
+
 def source_line(path, number):
     try:
         return pathlib.Path(path).read_text().splitlines()[int(number) - 1].strip()

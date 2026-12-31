@@ -25,6 +25,7 @@ functions a kernel can use, and name it `kernel` like the ones in `tests/kernels
 
 The kernels in `tests/kernels` come in pairs, one with a race and one with the race
 fixed. Simultas reports exactly the lines of each race, and nothing for the fixed ones.
+When the compiler merged two lines into one instruction, it can only say in which kernel.
 
 It knows about barriers, atomics, workgroups, global memory, and the local memory that
 one workgroup shares (`LOCAL` in `kernel.h`, `__shared__` in HIP). It doesn't know yet that an atomic can also be used as a lock, so a program that does that would get
@@ -60,7 +61,14 @@ clang++-18 -std=c++17 tests/shadow_test.cpp -o build/shadow_test && build/shadow
 The first test runs the kernels on the processor. It also compiles each one for an RX 9070
 XT, with the checks added, but it can't run those. ROCm isn't needed.
 
-The second test compares `shadow.h` with a slow check that remembers every access, on
+`fuzz.py` makes random kernels, works out by itself which lines race, and compares. All of
+the first 400 are right:
+
+```
+python3 fuzz.py 400
+```
+
+The test of `shadow.h` compares it with a slow check that remembers every access, on
 600,000 random accesses.
 
 ## Earlier work

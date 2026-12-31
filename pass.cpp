@@ -75,6 +75,10 @@ bool is_barrier(const Instruction &at) {
 }
 
 std::string file_and_line(const DILocation *line) {
+    if (line->getLine() == 0) {
+        // The compiler merged two lines into one instruction, so neither is right.
+        return (line->getFilename() + " (merged lines in " + line->getSubprogramLinkageName() + ")").str();
+    }
     return (line->getFilename() + ":" + Twine(line->getLine())).str();
 }
 
