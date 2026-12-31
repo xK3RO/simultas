@@ -1,7 +1,6 @@
 // Runs the workgroups of a kernel on the processor, to try Simultas without a graphics
 // card. The threads take turns: each one runs until its next barrier. The order doesn't
 // matter for finding races, because shadow.h never looks at who came first.
-#include "kernel.h"
 #include "runtime.h"
 #include "shadow.h"
 
@@ -13,7 +12,9 @@
 #include <ucontext.h>
 #include <vector>
 
-KERNEL void kernel(int *data);
+// These come from the kernel's file, through kernel.h.
+extern "C" void kernel(int *data);
+extern "C" const int simultas_threads, simultas_size;
 
 // The linker makes these two when a kernel has LOCAL memory.
 extern "C" __attribute__((weak)) char __start_simultas_local[], __stop_simultas_local[];
@@ -30,7 +31,7 @@ struct Thread {
 ucontext_t main_program;
 std::vector<Thread> threads;
 int current = 0;
-std::vector<int> data(SIZE);
+std::vector<int> data;
 // Every workgroup has its own LOCAL memory at the same address, so those get their number
 // here, and -1 stands for global memory.
 std::map<std::pair<int, uintptr_t>, simultas::Shadow> memory;
@@ -71,7 +72,7 @@ void start(Thread &thread) {
 // finished.
 int run_phase(int group) {
     int finished = 0;
-    for (current = group * THREADS; current < (group + 1) * THREADS; current++) {
+    for (current = group * simultas_threads; current < (group + 1) * simultas_threads; current++) {
         if (!threads[current].finished) {
             swapcontext(&main_program, &threads[current].place);
         }
@@ -83,11 +84,11 @@ int run_phase(int group) {
 }  // namespace
 
 extern "C" int simultas_cpu_thread() {
-    return current % THREADS;
+    return current % simultas_threads;
 }
 
 extern "C" int simultas_cpu_group() {
-    return current / THREADS;
+    return current / simultas_threads;
 }
 
 extern "C" void simultas_cpu_barrier() {
@@ -99,7 +100,7 @@ extern "C" void __simultas_barrier() {
 }
 
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
-    simultas::Access now{current, current / THREADS, threads[current].phase, kind, where};
+    simultas::Access now{current, current / simultas_threads, threads[current].phase, kind, where};
     simultas::Access earlier;
     for (unsigned long i = 0; i < bytes; i++) {
         uintptr_t address = uintptr_t(pointer) + i;
@@ -117,19 +118,19 @@ bool run_group(int group) {
     while (finished == 0) {
         finished = run_phase(group);
     }
-    if (finished < THREADS) {
+    if (finished < simultas_threads) {
         printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
-               group, THREADS - finished, finished);
+               group, simultas_threads - finished, finished);
     }
-    return finished == THREADS;
+    return finished == simultas_threads;
 }
 
 int main(int count, char **words) {
     int groups = count > 1 ? std::stoi(words[1]) : 1;
-    for (int i = 0; i < SIZE; i++) {
-        data[i] = i;
+    for (int i = 0; i < simultas_size; i++) {
+        data.push_back(i);
     }
-    threads.resize(groups * THREADS);
+    threads.resize(groups * simultas_threads);
     for (Thread &thread : threads) {
         start(thread);
     }

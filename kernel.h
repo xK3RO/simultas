@@ -2,8 +2,15 @@
 // kernel can be compiled for both, without installing ROCm.
 #pragma once
 
-constexpr int THREADS = 16;  // in each workgroup
-constexpr int SIZE = 256;    // numbers in the memory that every thread shares
+#ifndef SIMULTAS_THREADS
+#define SIMULTAS_THREADS 16
+#endif
+#ifndef SIMULTAS_SIZE
+#define SIMULTAS_SIZE 256
+#endif
+
+constexpr int THREADS = SIMULTAS_THREADS;  // in each workgroup
+constexpr int SIZE = SIMULTAS_SIZE;        // numbers in the memory that every thread shares
 
 #ifdef __HIP__
 #define KERNEL extern "C" __attribute__((global))
@@ -34,7 +41,11 @@ extern "C" int simultas_cpu_thread();
 extern "C" int simultas_cpu_group();
 extern "C" void simultas_cpu_barrier();
 
-// From 0 to 15, the same in every workgroup.
+// Tells cpu.cpp, which is compiled before the kernel. Weak, so more files can include this.
+extern "C" __attribute__((weak)) const int simultas_threads = THREADS;
+extern "C" __attribute__((weak)) const int simultas_size = SIZE;
+
+// From 0 to THREADS - 1, the same in every workgroup.
 inline int thread_number() {
     return simultas_cpu_thread();
 }

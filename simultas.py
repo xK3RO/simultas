@@ -55,11 +55,11 @@ def wanted_groups(path):
     return int(match[1]) if match else 1
 
 
-def run(path, groups=None):
+def run(path, groups=None, settings=()):
     """Returns the exit code (1 if there is a race) and the output, with a line for
     everything that couldn't be checked."""
     program = BUILD / path.stem
-    notes = compile_kernel(path, RUNNER, "-o", program)
+    notes = compile_kernel(path, *settings, RUNNER, "-o", program)
     unknown = [line.removeprefix("simultas: ") + "\n" for line in notes.splitlines() if "not checked" in line]
     result = subprocess.run([program, str(groups or wanted_groups(path))], capture_output=True, text=True)
     return result.returncode, "".join(unknown) + result.stdout
@@ -88,9 +88,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=pathlib.Path, help="a file that uses kernel.h, like those in tests/kernels")
     parser.add_argument("--groups", type=int, help="how many workgroups to run, 1 if the file doesn't say")
+    parser.add_argument("--threads", type=int, default=16, help="in each workgroup, 16 by default")
+    parser.add_argument("--size", type=int, default=256, help="how many numbers data has, 256 by default")
     options = parser.parse_args()
     build()
-    code, output = run(options.kernel, options.groups)
+    settings = [f"-DSIMULTAS_THREADS={options.threads}", f"-DSIMULTAS_SIZE={options.size}"]
+    code, output = run(options.kernel, options.groups, settings)
     for line in output.splitlines():
         print(explain(line) if line.startswith("race: ") else line)
     sys.exit(code)
