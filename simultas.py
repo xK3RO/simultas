@@ -113,7 +113,7 @@ def main():
     settings = [f"-DSIMULTAS_THREADS={options.threads}", f"-DSIMULTAS_SIZE={options.size}"]
     code, output = run(options.kernel, options.groups, settings, max(options.orders, 1))
     for line in output.splitlines():
-        print(explain(line) if line.startswith(("race: ", "outside: ")) else line)
+        print(explain(line) if line.startswith(("race: ", "outside: ", "crash: ")) else line)
     sys.exit(code)
 
 

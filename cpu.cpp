@@ -6,6 +6,7 @@
 #include "shadow.h"
 
 #include <algorithm>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include <set>
 #include <string>
 #include <ucontext.h>
+#include <unistd.h>
 #include <vector>
 
 // These come from the kernel's file, through kernel.h.
@@ -33,6 +35,7 @@ struct Thread {
     std::vector<char> stack = std::vector<char>(256 * 1024);
     int phase = 1;
     State state = RUNNING;
+    const char *last_place = "the start";
 };
 
 ucontext_t main_program;
@@ -96,6 +99,28 @@ void check_range(const simultas::Access &now, const void *pointer, unsigned long
         long place = start < 0 ? (start - 3) / 4 : start / 4;
         printf("outside: %s %s at data[%ld], which has %d numbers (thread %d)\n", now.where,
                name(now.kind), place, simultas_size, now.thread);
+    }
+}
+
+// A crash is most often a pointer that is far outside. Say where, because the checks that
+// ran before it are still right. The thread's own stack may be full, so this uses another.
+void crashed(int number) {
+    fflush(stdout);
+    dprintf(STDOUT_FILENO, "crash: thread %d, at or after %s\n", current, threads[current].last_place);
+    _exit(3);
+}
+
+void catch_crashes() {
+    static char stack[64 * 1024];
+    stack_t other = {};
+    other.ss_sp = stack;
+    other.ss_size = sizeof(stack);
+    sigaltstack(&other, nullptr);
+    struct sigaction action = {};
+    action.sa_handler = crashed;
+    action.sa_flags = SA_ONSTACK;
+    for (int number : {SIGSEGV, SIGBUS, SIGFPE, SIGILL}) {
+        sigaction(number, &action, nullptr);
     }
 }
 
@@ -236,6 +261,7 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
     simultas::Access now{current, group, threads[current].phase, kind & (simultas::WRITE | simultas::ATOMIC),
                          where, clock[current]};
     simultas::Access earlier;
+    threads[current].last_place = where;
     check_range(now, pointer, bytes);
     for (unsigned long i = 0; i < bytes; i++) {
         if (memory[find(group, start + i)].add(now, earlier, clock.data())) {
@@ -263,6 +289,7 @@ int main(int count, char **words) {
         start(thread);
     }
     local_memory.resize(groups);
+    catch_crashes();
     if (!run_all(groups)) {
         return 2;
     }
