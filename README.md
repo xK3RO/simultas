@@ -50,7 +50,7 @@ kernels that are fine in one workgroup have a race in two.
 ## Testing it
 
 You need Linux, Python 3 and LLVM with its development files. On Ubuntu 24.04 those are
-`clang-18` and `llvm-18-dev`.
+`clang-18` and `llvm-18-dev`. LLVM 18 to 22 work, tested on Ubuntu 24.04 and 26.04.
 
 ```
 export LLVM_CONFIG=llvm-config-18

@@ -10,10 +10,20 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.ubuntu }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ubuntu: "24.04", llvm: 18 }
+          - { ubuntu: "24.04", llvm: 20 }
+          - { ubuntu: "26.04", llvm: 22 }
+    env:
+      LLVM_CONFIG: llvm-config-${{ matrix.llvm }}
     steps:
+      - run: apt-get update && apt-get install -y python3 git ca-certificates g++ clang-${{ matrix.llvm }} llvm-${{ matrix.llvm }}-dev
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18-dev
-      - run: LLVM_CONFIG=llvm-config-18 python3 test.py
-      - run: LLVM_CONFIG=llvm-config-18 python3 fuzz.py 200
-      - run: clang++-18 -std=c++17 -O2 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
+      - run: python3 test.py
+      - run: python3 fuzz.py 200
+      - run: clang++-${{ matrix.llvm }} -std=c++17 -O2 tests/shadow_test.cpp -o build/shadow_test && build/shadow_test
