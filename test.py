@@ -6,6 +6,8 @@ Exactly the lines with these marks have to be reported:
 // UNKNOWN  can't be checked
 // OUTSIDE  goes past the end of the memory
 // CRASH    stops the program
+// STUCK    is a barrier that some threads never reach
+// BARRIER  is a barrier where only some threads wait, while the others wait at another
 
 Each kernel is also compiled for an RX 9070 XT (gfx1201). It can't run without the card, but
 the pass has to add the same number of checks there.
@@ -31,14 +33,17 @@ def check(path):
     code, output = simultas.run(path)
     races = marked_lines(path, "RACE")
     outside = marked_lines(path, "OUTSIDE")
-    crash = marked_lines(path, "CRASH")
+    crash, stuck = marked_lines(path, "CRASH"), marked_lines(path, "STUCK")
+    different = marked_lines(path, "BARRIER")
     right = (reported_lines(path, output, "race") == races
              and reported_lines(path, output, "outside") == outside
              and reported_lines(path, output, "crash") == crash
+             and reported_lines(path, output, "stuck") == stuck
+             and reported_lines(path, output, "different") == different
              and reported_lines(path, output, "not checked") == marked_lines(path, "UNKNOWN"))
     cpu = simultas.compile_kernel(path, "-S", "-o", "/dev/null")
     amd = simultas.compile_kernel(path, *AMD, "-o", simultas.BUILD / f"{path.stem}.s")
-    correct = right and code == (3 if crash else bool(races or outside)) and cpu == amd
+    correct = right and code == (3 if crash else 2 if stuck else bool(races or outside or different)) and cpu == amd
     print(f"{'ok   ' if correct else 'WRONG'} {path.stem}", flush=True)
     if not correct:
         print(output, cpu, amd, sep="\n")

@@ -54,6 +54,7 @@ constexpr int MARGIN = 65536;
 std::vector<int> room;
 int *data;
 std::set<std::string> outside;
+std::set<std::pair<std::string, std::string>> different;  // barriers
 std::map<simultas::Address, simultas::Shadow> memory;
 simultas::Clocks clocks;
 std::set<std::string> races;
@@ -188,6 +189,18 @@ void take_turn(int group) {
     }
 }
 
+// All threads should wait at the same barrier. CUDA, which HIP copies, only allows that.
+void check_same_barrier(int first, int last) {
+    std::string expected = threads[first].last_place;
+    for (int i = first + 1; i < last; i++) {
+        std::string other = threads[i].last_place;
+        if (other != expected && different.insert(std::minmax(expected, other)).second) {
+            printf("different barriers: %s and %s (threads %d and %d)\n", expected.c_str(),
+                   other.c_str(), first, i);
+        }
+    }
+}
+
 // Once every thread waits at the barrier, let them go on. Returns false if some threads
 // can never get there.
 bool pass_barrier(int group) {
@@ -197,10 +210,15 @@ bool pass_barrier(int group) {
         return true;
     }
     if (waiting < simultas_threads) {
-        printf("workgroup %d: %d threads wait at a barrier that the other %d never reach\n",
-               group, waiting, simultas_threads - waiting);
-        return false;
+        for (int i = first; i < last; i++) {
+            if (threads[i].state == AT_BARRIER) {
+                printf("stuck: %d of %d threads in workgroup %d wait at %s, the others never get there\n",
+                       waiting, simultas_threads, group, threads[i].last_place);
+                return false;
+            }
+        }
     }
+    check_same_barrier(first, last);
     clocks.barrier(first, last);
     for (int i = first; i < last; i++) {
         threads[i].state = RUNNING;
@@ -226,7 +244,7 @@ bool run_all(int groups) {
             return true;
         }
     }
-    printf("workgroup %d: threads wait for each other with atomics, and never go on\n", left[0]);
+    printf("stuck: threads in workgroup %d wait for each other with atomics, and never go on\n", left[0]);
     return false;
 }
 
@@ -244,8 +262,9 @@ extern "C" void simultas_cpu_barrier() {
     pause(AT_BARRIER);
 }
 
-extern "C" void __simultas_barrier() {
+extern "C" void __simultas_barrier(const char *where) {
     threads[current].phase++;
+    threads[current].last_place = where;
 }
 
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
@@ -296,5 +315,5 @@ int main(int count, char **words) {
     if (races.empty()) {
         printf("no race\n");
     }
-    return races.empty() && outside.empty() ? 0 : 1;
+    return races.empty() && outside.empty() && different.empty() ? 0 : 1;
 }

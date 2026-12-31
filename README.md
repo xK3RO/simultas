@@ -39,7 +39,8 @@ in the file or add `--groups 4`. `--threads` sets the threads in each workgroup,
 kernels that are fine in one workgroup have a race in two.
 
 A read or write past either end of `data` is reported as `outside`,
-and a crash is reported with its line.
+and a crash is reported with its line. A barrier that only some threads reach is reported as
+`stuck`, or as `different barriers` when the rest wait at another one.
 
 Functions from other files and assembly have no checks in them, so Simultas prints
 `not checked` with their line. Then "no race" only counts for the rest.
@@ -47,7 +48,7 @@ Functions from other files and assembly have no checks in them, so Simultas prin
 ## How it works
 
 1. `pass.cpp` is a pass for the LLVM compiler. It adds a call before every read and
-   write of memory that threads can share, and after every barrier.
+   write of memory that threads can share, and before every barrier.
 2. `shadow.h` has the rules. Two accesses race when they touch the same byte, come from
    different threads, at least one of them writes, they are not both atomic, and no
    barrier of their workgroup is between them. It remembers only 16 accesses for each

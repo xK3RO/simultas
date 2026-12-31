@@ -1,5 +1,5 @@
 // An LLVM pass that adds a call before every access to memory that threads can share,
-// and one after every barrier. runtime.h lists the calls.
+// and one before every barrier. runtime.h lists the calls.
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -234,9 +234,12 @@ private:
     }
 
     static void add_barrier(Instruction *barrier) {
-        IRBuilder<> build(barrier->getNextNode());
-        FunctionCallee passed = barrier->getModule()->getOrInsertFunction("__simultas_barrier", build.getVoidTy());
-        build.CreateCall(passed);
+        IRBuilder<> build(barrier);
+        Type *pointer = build.getPtrTy();
+        FunctionCallee reached = barrier->getModule()->getOrInsertFunction(
+            "__simultas_barrier", build.getVoidTy(), pointer);
+        Value *where = build.CreateGlobalString(name_of(barrier->getDebugLoc()), "simultas.where");
+        build.CreateCall(reached, build.CreateAddrSpaceCast(where, pointer));
     }
 
     static void report(const Function &function, const std::vector<Place> &places, size_t barriers, int saved) {
