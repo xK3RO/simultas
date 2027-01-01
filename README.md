@@ -30,7 +30,7 @@ When the compiler merged two lines into one instruction, it can only say in whic
 It knows about barriers, atomics, workgroups, global memory, and the local memory that
 one workgroup shares (`LOCAL` in `kernel.h`, `__shared__` in HIP). It also
 knows that an atomic can be a lock, or a sign that some data is ready, if it uses acquire
-and release. For those kernels the order in which the threads run matters, so it runs each
+and release, or has a fence next to it. For those kernels the order in which the threads run matters, so it runs each
 kernel in 10 different orders. More (`--orders 100`) can find races that need a rare one.
 
 A kernel runs as one workgroup of 16 threads. To use more, put a line like `// groups: 4`

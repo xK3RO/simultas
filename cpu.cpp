@@ -267,14 +267,19 @@ extern "C" void __simultas_barrier(const char *where) {
     threads[current].last_place = where;
 }
 
+extern "C" void __simultas_fence(int order) {
+    clocks.fence(current, order & simultas::ACQUIRE, order & simultas::RELEASE);
+}
+
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
     int group = current / simultas_threads;
     uintptr_t start = uintptr_t(pointer);
     if (kind & simultas::ATOMIC) {
         pause(RUNNING);
     }
-    if (kind & simultas::ACQUIRE) {
-        clocks.acquire(current, find(group, start));
+    bool atomic = kind & simultas::ATOMIC, writes = kind & simultas::WRITE;
+    if (atomic && (!writes || kind & simultas::CHANGE)) {
+        clocks.read(current, find(group, start), kind & simultas::ACQUIRE);
     }
     const simultas::Clock &clock = clocks.of(current);
     simultas::Access now{current, group, threads[current].phase, kind & (simultas::WRITE | simultas::ATOMIC),
@@ -287,8 +292,8 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
             report(earlier, now, start + i);
         }
     }
-    if (kind & simultas::RELEASE) {
-        clocks.release(current, find(group, start));
+    if (atomic && writes) {
+        clocks.write(current, find(group, start), kind & simultas::RELEASE);
     }
 }
 

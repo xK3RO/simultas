@@ -18,6 +18,9 @@ enum Kind { READ = 0, WRITE = 1, ATOMIC = 2 };
 // Added to the kind of an atomic that also sets an order, like taking or leaving a lock.
 enum Order { ACQUIRE = 4, RELEASE = 8 };
 
+// Added to the kind of an atomic that reads and writes in one step, like atomic_add.
+constexpr int CHANGE = 16;
+
 struct Access {
     int thread = 0;  // counted over all workgroups
     int group = 0;

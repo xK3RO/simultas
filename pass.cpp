@@ -58,6 +58,8 @@ int order_of(const Instruction &at) {
         order = change->getOrdering();
     } else if (auto *swap = dyn_cast<AtomicCmpXchgInst>(&at)) {
         order = swap->getSuccessOrdering();
+    } else if (auto *fence = dyn_cast<FenceInst>(&at)) {
+        order = fence->getOrdering();
     }
     bool acquire = isAcquireOrStronger(order) && !isa<StoreInst>(at);
     bool release = isReleaseOrStronger(order) && !isa<LoadInst>(at);
@@ -74,10 +76,10 @@ void find_accesses(std::vector<Place> &places, Instruction &at) {
         add_place(places, at, store->getPointerOperand(), size_of(at, type), WRITE | atomic);
     } else if (auto *change = dyn_cast<AtomicRMWInst>(&at)) {
         Type *type = change->getValOperand()->getType();
-        add_place(places, at, change->getPointerOperand(), size_of(at, type), WRITE | atomic);
+        add_place(places, at, change->getPointerOperand(), size_of(at, type), WRITE | CHANGE | atomic);
     } else if (auto *swap = dyn_cast<AtomicCmpXchgInst>(&at)) {
         Type *type = swap->getNewValOperand()->getType();
-        add_place(places, at, swap->getPointerOperand(), size_of(at, type), WRITE | atomic);
+        add_place(places, at, swap->getPointerOperand(), size_of(at, type), WRITE | CHANGE | atomic);
     } else if (auto *fill = dyn_cast<MemIntrinsic>(&at)) {  // memset, memcpy and memmove
         if (auto *copy = dyn_cast<MemTransferInst>(fill)) {
             add_place(places, at, copy->getRawSource(), copy->getLength(), READ);
@@ -153,7 +155,7 @@ public:
 private:
     static void change(Function &function) {
         std::vector<Place> places;
-        std::vector<Instruction *> barriers;
+        std::vector<Instruction *> barriers, fences;
         for (Instruction &at : instructions(function)) {
             find_accesses(places, at);
             std::string unknown = unknown_code(at);
@@ -163,6 +165,11 @@ private:
             if (is_barrier(at)) {
                 barriers.push_back(&at);
             }
+            // A fence for a single thread only holds back the compiler, not the card.
+            auto *fence = dyn_cast<FenceInst>(&at);
+            if (fence && fence->getSyncScopeID() != SyncScope::SingleThread) {
+                fences.push_back(fence);
+            }
         }
         int saved = join_checks(places);
         for (const Place &place : places) {
@@ -170,6 +177,9 @@ private:
         }
         for (Instruction *barrier : barriers) {
             add_barrier(barrier);
+        }
+        for (Instruction *fence : fences) {
+            add_fence(fence);
         }
         if (!places.empty()) {
             report(function, places, barriers.size(), saved);
@@ -203,8 +213,8 @@ private:
             return false;
         }
         for (Instruction *at = first.before; at != second.before; at = at->getNextNode()) {
-            if (is_barrier(*at) || (isa<CallBase>(at) && !isa<IntrinsicInst>(at))) {
-                return false;  // a new phase can start here
+            if (at->isAtomic() || is_barrier(*at) || (isa<CallBase>(at) && !isa<IntrinsicInst>(at))) {
+                return false;  // the order between threads can change here
             }
         }
         return true;
@@ -240,6 +250,13 @@ private:
             "__simultas_barrier", build.getVoidTy(), pointer);
         Value *where = build.CreateGlobalString(name_of(barrier->getDebugLoc()), "simultas.where");
         build.CreateCall(reached, build.CreateAddrSpaceCast(where, pointer));
+    }
+
+    static void add_fence(Instruction *fence) {
+        IRBuilder<> build(fence);
+        FunctionCallee reached = fence->getModule()->getOrInsertFunction(
+            "__simultas_fence", build.getVoidTy(), build.getInt32Ty());
+        build.CreateCall(reached, build.getInt32(order_of(*fence)));
     }
 
     static void report(const Function &function, const std::vector<Place> &places, size_t barriers, int saved) {
