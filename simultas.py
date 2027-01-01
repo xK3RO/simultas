@@ -1,5 +1,6 @@
 """Look for data races in a kernel, by running it on the processor."""
 import argparse
+import functools
 import os
 import pathlib
 import re
@@ -8,17 +9,21 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 BUILD = HERE / "build"
-PASS = BUILD / "simultas.so"
-RUNNER = BUILD / "cpu.o"
 CONFIG = os.environ.get("LLVM_CONFIG", "llvm-config")
 
 
+@functools.cache
 def config(option):
     try:
         return subprocess.run([CONFIG, option], check=True, capture_output=True, text=True).stdout.split()
     except FileNotFoundError:
         raise SystemExit(f"{CONFIG} was not found. Install LLVM's development files, and set "
                          "LLVM_CONFIG if yours has another name, such as llvm-config-18.")
+
+
+def built(name):
+    """Every version of LLVM needs its own copy, because they can't load each other's."""
+    return BUILD / f"llvm-{config('--version')[0]}" / name
 
 
 def clang():
@@ -31,18 +36,19 @@ def out_of_date(result, sources):
 
 def build():
     """Compile the pass and the runner, if they changed."""
-    BUILD.mkdir(exist_ok=True)
+    library, runner = built("simultas.so"), built("cpu.o")
+    library.parent.mkdir(parents=True, exist_ok=True)
     sources = [HERE / "pass.cpp", HERE / "cpu.cpp", *HERE.glob("*.h")]
-    if out_of_date(PASS, sources) or out_of_date(RUNNER, sources):
+    if out_of_date(library, sources) or out_of_date(runner, sources):
         subprocess.run([clang(), *config("--cxxflags"), "-std=c++17", "-Wall", "-shared", "-fPIC",
-                        "-fno-rtti", HERE / "pass.cpp", "-o", PASS], check=True)
-        subprocess.run([clang(), "-std=c++17", "-Wall", "-O2", "-c", HERE / "cpu.cpp", "-o", RUNNER],
+                        "-fno-rtti", HERE / "pass.cpp", "-o", library], check=True)
+        subprocess.run([clang(), "-std=c++17", "-Wall", "-O2", "-c", HERE / "cpu.cpp", "-o", runner],
                        check=True)
 
 
 def compile_kernel(path, *options):
     """Compile a kernel with the checks added. Returns what the pass says it did."""
-    command = [clang(), "-std=c++17", "-O1", "-g", f"-fpass-plugin={PASS}", "-I", HERE, *options, path]
+    command = [clang(), "-std=c++17", "-O1", "-g", f"-fpass-plugin={built('simultas.so')}", "-I", HERE, *options, path]
     result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise SystemExit(result.stderr)
@@ -75,7 +81,7 @@ def run(path, groups=None, settings=(), orders=10):
     """Returns the exit code (1 if something is wrong) and the output, with a line for
     everything that couldn't be checked."""
     program = BUILD / path.stem
-    notes = compile_kernel(path, *settings, RUNNER, "-o", program)
+    notes = compile_kernel(path, *settings, built("cpu.o"), "-o", program)
     unknown = [line.removeprefix("simultas: ") + "\n" for line in notes.splitlines() if "not checked" in line]
     code, output = run_orders(program, groups or wanted_groups(path), orders)
     return code, "".join(unknown) + output
