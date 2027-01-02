@@ -66,9 +66,24 @@ int order_of(const Instruction &at) {
     return (acquire ? simultas::ACQUIRE : 0) | (release ? simultas::RELEASE : 0);
 }
 
+// Is it only for the threads of one workgroup? AMD's names are in the same document as the
+// address spaces. The smaller scopes, for fewer threads, are treated as this one. The
+// processor has no such scope, so there kernel.h tells cpu.cpp.
+bool in_workgroup(const Instruction &at) {
+    std::optional<SyncScope::ID> scope = getAtomicSyncScopeID(&at);
+    SmallVector<StringRef> names;
+    at.getContext().getSyncScopeNames(names);
+    StringRef name = scope ? names[*scope] : "";
+    return name.starts_with("workgroup") || name.starts_with("wavefront") || name.starts_with("singlethread");
+}
+
+int scope_of(const Instruction &at) {
+    return in_workgroup(at) ? simultas::WORKGROUP : 0;
+}
+
 void find_accesses(std::vector<Place> &places, Instruction &at) {
     using namespace simultas;
-    int atomic = at.isAtomic() ? ATOMIC | order_of(at) : 0;
+    int atomic = at.isAtomic() ? ATOMIC | order_of(at) | scope_of(at) : 0;
     if (auto *load = dyn_cast<LoadInst>(&at)) {
         add_place(places, at, load->getPointerOperand(), size_of(at, load->getType()), READ | atomic);
     } else if (auto *store = dyn_cast<StoreInst>(&at)) {
@@ -223,7 +238,8 @@ private:
     // Does everything that races with an access of the old kind race with the new one too?
     static bool covers(int kind, int old) {
         for (int other = 0; other < 4; other++) {
-            if (simultas::conflict(other, old) && !simultas::conflict(other, kind)) {
+            // Neither is atomic here, so it doesn't matter which workgroup they are in.
+            if (simultas::conflict(other, old, true) && !simultas::conflict(other, kind, true)) {
                 return false;
             }
         }
@@ -256,7 +272,7 @@ private:
         IRBuilder<> build(fence);
         FunctionCallee reached = fence->getModule()->getOrInsertFunction(
             "__simultas_fence", build.getVoidTy(), build.getInt32Ty());
-        build.CreateCall(reached, build.getInt32(order_of(*fence)));
+        build.CreateCall(reached, build.getInt32(order_of(*fence) | scope_of(*fence)));
     }
 
     static void report(const Function &function, const std::vector<Place> &places, size_t barriers, int saved) {

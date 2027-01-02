@@ -32,6 +32,7 @@ ACCESSES = {
     "write": "data[{}] = i;",
     "change": "data[{}] += i + 1;",
     "atomic": "atomic_add(&data[{}], 1);",
+    "workgroup atomic": "atomic_add_in_workgroup(&data[{}], 1);",
 }
 
 
@@ -72,7 +73,8 @@ def race(first, second):
     _, thread2, group2, phase2, access2, place2 = second
     kinds = {access, access2}
     ordered = group == group2 and (phase != phase2 or thread == thread2)
-    return place == place2 and not ordered and kinds != {"read"} and kinds != {"atomic"}
+    both_atomic = kinds == {"atomic"} or (group == group2 and kinds <= {"atomic", "workgroup atomic"})
+    return place == place2 and not ordered and kinds != {"read"} and not both_atomic
 
 
 def racing_pairs(groups, steps):

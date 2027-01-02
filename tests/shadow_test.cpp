@@ -11,7 +11,7 @@ using namespace simultas;
 static bool races(const Access &old, const Access &now) {
     bool same_group = old.group == now.group;
     bool ordered = same_group && (old.phase != now.phase || old.thread == now.thread);
-    return !ordered && conflict(old.kind, now.kind);
+    return !ordered && conflict(old.kind, now.kind, same_group);
 }
 
 static bool races_with_any(const std::vector<Access> &all, const Access &now) {
@@ -29,14 +29,18 @@ int main() {
     for (int round = 0; round < 20000; round++) {
         Shadow shadow;
         std::vector<Access> all;
-        int groups = 1 + random() % 3, threads = 1 + random() % 4, kinds = 1 + random() % 4;
+        int groups = 1 + random() % 3, threads = 1 + random() % 4, kinds = 1 + random() % 6;
         // Each workgroup passes its barriers in its own time.
         std::vector<int> phase(groups, 1);
         for (int step = 0; step < 30; step++) {
             int group = random() % groups;
             phase[group] += random() % 8 == 0;
             int thread = group * threads + random() % threads;
-            Access now{thread, group, phase[group], int(random() % kinds), "here"};
+            int kind = random() % kinds;
+            if (kind > 3) {
+                kind += WORKGROUP - 2;  // these are atomic too
+            }
+            Access now{thread, group, phase[group], kind, "here"};
             Access race;
             bool found = shadow.add(now, race);
             bool expected = races_with_any(all, now);

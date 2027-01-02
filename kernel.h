@@ -59,6 +59,45 @@ inline void barrier() {
 }
 #endif
 
+// Atomics and fences that only count inside the thread's own workgroup, which can be faster. HIP has
+// them as __hip_atomic_fetch_add and others with __HIP_MEMORY_SCOPE_WORKGROUP.
+#ifdef __HIP__
+template <int ORDER = __ATOMIC_RELAXED>
+SHARED_CODE inline int atomic_add_in_workgroup(int *number, int amount) {
+    return __scoped_atomic_fetch_add(number, amount, ORDER, __MEMORY_SCOPE_WRKGRP);
+}
+
+template <int ORDER = __ATOMIC_RELAXED>
+SHARED_CODE inline int atomic_swap_in_workgroup(int *number, int value) {
+    return __scoped_atomic_exchange_n(number, value, ORDER, __MEMORY_SCOPE_WRKGRP);
+}
+
+SHARED_CODE inline void release_fence_in_workgroup() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+}
+#else
+// The processor has no such atomics, so this tells cpu.cpp that the next atomic or
+// fence is meant to be for one workgroup.
+extern "C" void simultas_cpu_in_workgroup();
+
+template <int ORDER = __ATOMIC_RELAXED>
+inline int atomic_add_in_workgroup(int *number, int amount) {
+    simultas_cpu_in_workgroup();
+    return __atomic_fetch_add(number, amount, ORDER);
+}
+
+template <int ORDER = __ATOMIC_RELAXED>
+inline int atomic_swap_in_workgroup(int *number, int value) {
+    simultas_cpu_in_workgroup();
+    return __atomic_exchange_n(number, value, ORDER);
+}
+
+inline void release_fence_in_workgroup() {
+    simultas_cpu_in_workgroup();
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+#endif
+
 // Different for every thread of every workgroup.
 SHARED_CODE inline int global_number() {
     return group_number() * THREADS + thread_number();

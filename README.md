@@ -33,6 +33,9 @@ knows that an atomic can be a lock, or a sign that some data is ready, if it use
 and release, or has a fence next to it. For those kernels the order in which the threads run matters, so it runs each
 kernel in 10 different orders. More (`--orders 100`) can find races that need a rare one.
 
+Atomics and fences can be for one workgroup only, like HIP's
+`__HIP_MEMORY_SCOPE_WORKGROUP`. Simultas reports when threads of two workgroups rely on one.
+
 A kernel runs as one workgroup of 16 threads. To use more, put a line like `// groups: 4`
 in the file or add `--groups 4`. `--threads` sets the threads in each workgroup, and
 `--size` how many numbers `data` has. A barrier only waits for its own workgroup, so many
@@ -51,7 +54,7 @@ Functions from other files and assembly have no checks in them, so Simultas prin
    write of memory that threads can share, and before every barrier.
 2. `shadow.h` has the rules. Two accesses race when they touch the same byte, come from
    different threads, at least one of them writes, they are not both atomic, and no
-   barrier of their workgroup is between them. It remembers only 16 accesses for each
+   barrier of their workgroup is between them. It remembers only 24 accesses for each
    byte.
 3. `cpu.cpp` runs the threads of a kernel one after another, up to the next barrier.
    That is enough to find a race even if this run got the right answer, because the

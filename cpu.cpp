@@ -17,6 +17,7 @@
 #include <string>
 #include <ucontext.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // These come from the kernel's file, through kernel.h.
@@ -36,6 +37,7 @@ struct Thread {
     int phase = 1;
     State state = RUNNING;
     const char *last_place = "the start";
+    int scope = 0;  // WORKGROUP if the next atomic or fence is only for the workgroup
 };
 
 ucontext_t main_program;
@@ -56,11 +58,12 @@ int *data;
 std::set<std::string> outside;
 std::set<std::pair<std::string, std::string>> different;  // barriers
 std::map<simultas::Address, simultas::Shadow> memory;
-simultas::Clocks clocks;
+simultas::Clocks clocks(0, 1);
 std::set<std::string> races;
 
 const char *name(int kind) {
-    const char *names[] = {"read", "write", "atomic read", "atomic change"};
+    const char *names[] = {"read", "write", "atomic read", "atomic change", "", "",
+                           "workgroup atomic read", "workgroup atomic change"};
     return names[kind];
 }
 
@@ -262,28 +265,37 @@ extern "C" void simultas_cpu_barrier() {
     pause(AT_BARRIER);
 }
 
+extern "C" void simultas_cpu_in_workgroup() {
+    threads[current].scope = simultas::WORKGROUP;
+}
+
 extern "C" void __simultas_barrier(const char *where) {
     threads[current].phase++;
     threads[current].last_place = where;
 }
 
 extern "C" void __simultas_fence(int order) {
-    clocks.fence(current, order & simultas::ACQUIRE, order & simultas::RELEASE);
+    order |= std::exchange(threads[current].scope, 0);
+    clocks.fence(current, order & simultas::ACQUIRE, order & simultas::RELEASE,
+                 order & simultas::WORKGROUP);
 }
 
 extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int kind, const char *where) {
     int group = current / simultas_threads;
     uintptr_t start = uintptr_t(pointer);
     if (kind & simultas::ATOMIC) {
+        kind |= std::exchange(threads[current].scope, 0);
         pause(RUNNING);
     }
     bool atomic = kind & simultas::ATOMIC, writes = kind & simultas::WRITE;
+    bool in_group = kind & simultas::WORKGROUP;
     if (atomic && (!writes || kind & simultas::CHANGE)) {
-        clocks.read(current, find(group, start), kind & simultas::ACQUIRE);
+        clocks.read(current, find(group, start), kind & simultas::ACQUIRE, in_group);
     }
     const simultas::Clock &clock = clocks.of(current);
-    simultas::Access now{current, group, threads[current].phase, kind & (simultas::WRITE | simultas::ATOMIC),
-                         where, clock[current]};
+    simultas::Access now{current, group, threads[current].phase,
+                         kind & (simultas::WRITE | simultas::ATOMIC | simultas::WORKGROUP), where,
+                         clock[current]};
     simultas::Access earlier;
     threads[current].last_place = where;
     check_range(now, pointer, bytes);
@@ -293,7 +305,7 @@ extern "C" void __simultas_access(const void *pointer, unsigned long bytes, int 
         }
     }
     if (atomic && writes) {
-        clocks.write(current, find(group, start), kind & simultas::RELEASE);
+        clocks.write(current, find(group, start), kind & simultas::RELEASE, in_group);
     }
 }
 
@@ -308,7 +320,7 @@ int main(int count, char **words) {
         data[i] = i;
     }
     threads.resize(groups * simultas_threads);
-    clocks = simultas::Clocks(threads.size());
+    clocks = simultas::Clocks(threads.size(), simultas_threads);
     for (Thread &thread : threads) {
         start(thread);
     }
